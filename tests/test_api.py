@@ -43,7 +43,7 @@ class ApiTests(unittest.TestCase):
         status, health = self.request("GET", "/health", auth=False)
         self.assertEqual(status, 200)
         self.assertEqual(health["status"], "ok")
-        self.assertEqual(health["database"]["schema_version"], 1)
+        self.assertEqual(health["database"]["schema_version"], 2)
         status, error = self.request("GET", "/api/v1/entities", auth=False)
         self.assertEqual(status, 401)
         self.assertIn("Authentication", error["error"])
