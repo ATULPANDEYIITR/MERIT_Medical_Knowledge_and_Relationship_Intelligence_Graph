@@ -34,7 +34,7 @@ jobs:
       - name: Lint
         run: ruff check src tests main.py
       - name: Compile
-        run: python -m compileall -q src main.py tests
+        run: python -m compileall -q src scripts main.py tests
       - name: Test
         run: python -W error::ResourceWarning -m unittest discover -s tests -v
 

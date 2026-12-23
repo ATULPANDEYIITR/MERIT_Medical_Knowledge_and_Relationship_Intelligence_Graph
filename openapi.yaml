@@ -1,0 +1,432 @@
+openapi: 3.1.0
+info:
+  title: MERIT Medical Knowledge Graph API
+  version: 1.1.0
+  description: >-
+    Local-first API for organizing medical concepts and their documented
+    relationships. This API is not a diagnostic or treatment system.
+servers:
+  - url: http://127.0.0.1:8000
+    description: Local development
+security:
+  - bearerAuth: []
+tags:
+  - name: Health
+  - name: Statistics
+  - name: Entities
+  - name: Relationships
+  - name: Graph
+  - name: Export
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Check service and database readiness
+      security: []
+      responses:
+        "200":
+          description: The API and database are ready.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, service, version, database]
+                properties:
+                  status: { type: string, const: ok }
+                  service: { type: string, const: MERIT }
+                  version: { type: string }
+                  database:
+                    type: object
+                    properties:
+                      status: { type: string, const: ok }
+                      schema_version: { type: integer }
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/stats:
+    get:
+      tags: [Statistics]
+      summary: Get aggregate graph statistics
+      responses:
+        "200":
+          description: Entity and relationship counts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Statistics"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/v1/entities:
+    get:
+      tags: [Entities]
+      summary: Search and list entities
+      parameters:
+        - name: kind
+          in: query
+          schema: { $ref: "#/components/schemas/EntityKind" }
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 200 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        "200":
+          description: A page of entities.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, limit, offset]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Entity" }
+                  limit: { type: integer }
+                  offset: { type: integer }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    post:
+      tags: [Entities]
+      summary: Create an entity
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EntityCreate" }
+      responses:
+        "201":
+          description: Created entity.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  item: { $ref: "#/components/schemas/Entity" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/entities/{entity_id}:
+    parameters:
+      - name: entity_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Entities]
+      summary: Read an entity
+      responses:
+        "200":
+          description: Entity record.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  item: { $ref: "#/components/schemas/Entity" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags: [Entities]
+      summary: Update an entity
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EntityUpdate" }
+      responses:
+        "200":
+          description: Updated entity.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  item: { $ref: "#/components/schemas/Entity" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    delete:
+      tags: [Entities]
+      summary: Delete an entity and its relationships
+      responses:
+        "200":
+          description: Entity deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { type: boolean, const: true }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/relationships:
+    get:
+      tags: [Relationships]
+      summary: List relationships
+      parameters:
+        - name: entity_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: type
+          in: query
+          schema: { $ref: "#/components/schemas/RelationshipType" }
+      responses:
+        "200":
+          description: Matching relationships.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Relationship" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    post:
+      tags: [Relationships]
+      summary: Create a directed relationship
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RelationshipCreate" }
+      responses:
+        "201":
+          description: Created relationship.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  item: { $ref: "#/components/schemas/Relationship" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/relationships/{relationship_id}:
+    delete:
+      tags: [Relationships]
+      summary: Delete a relationship
+      parameters:
+        - name: relationship_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Relationship deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { type: boolean, const: true }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/graph:
+    get:
+      tags: [Graph]
+      summary: Explore entities connected to a root entity
+      parameters:
+        - name: entity_id
+          in: query
+          required: true
+          schema: { type: string, format: uuid }
+        - name: depth
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 5, default: 1 }
+      responses:
+        "200":
+          description: Connected graph within the requested depth.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Graph" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/export:
+    get:
+      tags: [Export]
+      summary: Export the complete graph as a consistent JSON snapshot
+      responses:
+        "200":
+          description: Full graph export.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GraphExport" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: Opaque API key
+  schemas:
+    EntityKind:
+      type: string
+      enum: [condition, symptom, medication, procedure, test, gene, anatomy, guideline, organism, pathway, other]
+    RelationshipType:
+      type: string
+      enum: [treats, symptom_of, associated_with, causes, diagnosed_by, contraindicated_with, interacts_with, part_of, tests_for, recommends, related_to]
+    EntityCreate:
+      type: object
+      additionalProperties: false
+      required: [name, kind]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        kind: { $ref: "#/components/schemas/EntityKind" }
+        description: { type: [string, "null"], maxLength: 4000 }
+        source: { type: [string, "null"], maxLength: 200 }
+        source_url: { type: [string, "null"], format: uri, maxLength: 2048 }
+        properties: { type: object, additionalProperties: true }
+    EntityUpdate:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        kind: { $ref: "#/components/schemas/EntityKind" }
+        description: { type: [string, "null"], maxLength: 4000 }
+        source: { type: [string, "null"], maxLength: 200 }
+        source_url: { type: [string, "null"], format: uri, maxLength: 2048 }
+        properties: { type: object, additionalProperties: true }
+    Entity:
+      type: object
+      additionalProperties: false
+      required: [id, name, kind, created_at, updated_at, properties]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        kind: { $ref: "#/components/schemas/EntityKind" }
+        description: { type: [string, "null"], maxLength: 4000 }
+        source: { type: [string, "null"], maxLength: 200 }
+        source_url: { type: [string, "null"], format: uri, maxLength: 2048 }
+        properties: { type: object, additionalProperties: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    RelationshipCreate:
+      type: object
+      additionalProperties: false
+      required: [source_id, target_id, relation_type]
+      properties:
+        source_id: { type: string, format: uuid }
+        target_id: { type: string, format: uuid }
+        relation_type: { $ref: "#/components/schemas/RelationshipType" }
+        description: { type: [string, "null"], maxLength: 2000 }
+        evidence_source: { type: [string, "null"], maxLength: 200 }
+        evidence_url: { type: [string, "null"], format: uri, maxLength: 2048 }
+    Relationship:
+      type: object
+      additionalProperties: false
+      required: [id, source_id, target_id, relation_type, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        source_id: { type: string, format: uuid }
+        target_id: { type: string, format: uuid }
+        relation_type: { $ref: "#/components/schemas/RelationshipType" }
+        description: { type: [string, "null"], maxLength: 2000 }
+        evidence_source: { type: [string, "null"], maxLength: 200 }
+        evidence_url: { type: [string, "null"], format: uri, maxLength: 2048 }
+        created_at: { type: string, format: date-time }
+    Statistics:
+      type: object
+      required: [entity_count, relationship_count, entities_by_kind]
+      properties:
+        entity_count: { type: integer, minimum: 0 }
+        relationship_count: { type: integer, minimum: 0 }
+        entities_by_kind:
+          type: object
+          additionalProperties: { type: integer, minimum: 0 }
+    Graph:
+      type: object
+      required: [root_id, depth, entities, relationships]
+      properties:
+        root_id: { type: string, format: uuid }
+        depth: { type: integer, minimum: 1, maximum: 5 }
+        entities:
+          type: array
+          items: { $ref: "#/components/schemas/Entity" }
+        relationships:
+          type: array
+          items: { $ref: "#/components/schemas/Relationship" }
+    GraphExport:
+      type: object
+      required: [schema_version, exported_at, entities, relationships]
+      properties:
+        schema_version: { type: integer, const: 1 }
+        exported_at: { type: string, format: date-time }
+        entities:
+          type: array
+          items: { $ref: "#/components/schemas/Entity" }
+        relationships:
+          type: array
+          items: { $ref: "#/components/schemas/Relationship" }
+    ApiError:
+      type: object
+      required: [error, status]
+      properties:
+        error: { type: string }
+        status: { type: integer }
+  responses:
+    Unauthorized:
+      description: Authentication required.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ApiError" }
+    NotFound:
+      description: The requested resource does not exist.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ApiError" }
+    Conflict:
+      description: The requested relationship conflicts with an existing graph edge.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ApiError" }
+    ValidationError:
+      description: The request did not satisfy the validation rules.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ApiError" }
+    UnsupportedMediaType:
+      description: Request bodies must use application/json.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ApiError" }
+    ServiceUnavailable:
+      description: The service is not ready.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ApiError" }

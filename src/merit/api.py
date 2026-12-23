@@ -2,15 +2,18 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from . import __version__
 from .store import ConflictError, GraphStore, NotFoundError, ValidationError
 
 DEFAULT_MAX_BODY_BYTES = 1_048_576
+MAX_QUERY_FIELDS = 50
 
 
 def _positive_int(value: str | None, field: str, default: int) -> int:
@@ -25,15 +28,25 @@ def _positive_int(value: str | None, field: str, default: int) -> int:
     return result
 
 
+def _is_loopback_host(host: str) -> bool:
+    normalized = host.strip().lower().rstrip(".")
+    if normalized == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(normalized).is_loopback
+    except ValueError:
+        return False
+
+
 def make_handler(store: GraphStore, *, api_key: str | None = None,
                  max_body_bytes: int = DEFAULT_MAX_BODY_BYTES):
     """Create an isolated request handler bound to a store and optional API key."""
     class MERITRequestHandler(BaseHTTPRequestHandler):
-        server_version = "MERIT/1.0"
+        server_version = "MERIT/1.1"
         sys_version = ""
 
         def log_message(self, format: str, *args: Any) -> None:
-            # Request URLs may contain sensitive search terms; keep access logs disabled by default.
+            # Request URLs may contain sensitive search terms; access logs are disabled by default.
             return
 
         def _send(self, status: int, payload: dict[str, Any]) -> None:
@@ -46,10 +59,25 @@ def make_handler(store: GraphStore, *, api_key: str | None = None,
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Security-Policy", "default-src 'none'")
+            if status == 401:
+                self.send_header("WWW-Authenticate", 'Bearer realm="MERIT"')
             self.end_headers()
             self.wfile.write(body)
 
+        def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+            # BaseHTTPRequestHandler otherwise emits an HTML 501 response for unknown methods.
+            status = 405 if code == 501 else code
+            error = "Method not allowed." if status == 405 else "Invalid HTTP request."
+            try:
+                self._send(status, {"error": error, "status": status})
+            except (BrokenPipeError, ConnectionResetError):
+                return
+
         def _body(self) -> dict[str, Any]:
+            content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+            if content_type != "application/json":
+                self._send(415, {"error": "Content-Type must be application/json.", "status": 415})
+                raise _ResponseSent
             raw_length = self.headers.get("Content-Length")
             if raw_length is None:
                 raise ValidationError("Content-Length header is required.")
@@ -86,10 +114,27 @@ def make_handler(store: GraphStore, *, api_key: str | None = None,
             if not self._authorized(path):
                 self._send(401, {"error": "Authentication required.", "status": 401})
                 return
-            query = parse_qs(parsed.query, keep_blank_values=False)
             try:
+                try:
+                    query = parse_qs(parsed.query, keep_blank_values=False, max_num_fields=MAX_QUERY_FIELDS)
+                except ValueError as exc:
+                    raise ValidationError(f"Query string exceeds the {MAX_QUERY_FIELDS}-field limit.") from exc
+
                 if path == "/health" and method == "GET":
-                    self._send(200, {"status": "ok", "service": "MERIT", "version": "1.0.0"})
+                    try:
+                        database = store.health()
+                    except Exception:
+                        self._send(503, {"error": "Service is not ready.", "status": 503})
+                        return
+                    self._send(200, {
+                        "status": "ok",
+                        "service": "MERIT",
+                        "version": __version__,
+                        "database": database,
+                    })
+                    return
+                if path == "/api/v1/stats" and method == "GET":
+                    self._send(200, store.stats())
                     return
                 if path == "/api/v1/entities":
                     if method == "GET":
@@ -154,7 +199,10 @@ def make_handler(store: GraphStore, *, api_key: str | None = None,
                 return
             except Exception:
                 # Keep internal exception details out of the public response.
-                self._send(500, {"error": "An internal server error occurred.", "status": 500})
+                try:
+                    self._send(500, {"error": "An internal server error occurred.", "status": 500})
+                except (BrokenPipeError, ConnectionResetError):
+                    return
 
         def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler protocol
             self._dispatch("GET")
@@ -177,11 +225,19 @@ class _ResponseSent(Exception):
 
 def create_server(host: str, port: int, store: GraphStore, *, api_key: str | None = None,
                   max_body_bytes: int = DEFAULT_MAX_BODY_BYTES) -> ThreadingHTTPServer:
-    if api_key is not None and len(api_key) < 32:
-        raise ValueError("MERIT_API_KEY must contain at least 32 characters when configured.")
+    if api_key is not None and (
+        not isinstance(api_key, str) or len(api_key) < 32 or not api_key.strip()
+    ):
+        raise ValueError("MERIT_API_KEY must be a non-empty string of at least 32 characters when configured.")
+    if not 0 <= port <= 65535:
+        raise ValueError("MERIT_PORT must be between 0 and 65535.")
     if not 1 <= max_body_bytes <= 10_485_760:
         raise ValueError("Maximum request body size must be between 1 byte and 10 MiB.")
-    return ThreadingHTTPServer((host, port), make_handler(store, api_key=api_key, max_body_bytes=max_body_bytes))
+    if not _is_loopback_host(host) and not api_key:
+        raise ValueError("MERIT_API_KEY is required when MERIT_HOST is not a loopback address.")
+    server = ThreadingHTTPServer((host, port), make_handler(store, api_key=api_key, max_body_bytes=max_body_bytes))
+    server.daemon_threads = True
+    return server
 
 
 def serve() -> None:
@@ -194,7 +250,11 @@ def serve() -> None:
     database_path = os.getenv("MERIT_DB_PATH", "data/merit.db")
     api_key = os.getenv("MERIT_API_KEY") or None
     store = GraphStore(database_path)
-    server = create_server(host, port, store, api_key=api_key, max_body_bytes=max_body_bytes)
+    try:
+        server = create_server(host, port, store, api_key=api_key, max_body_bytes=max_body_bytes)
+    except Exception:
+        store.close()
+        raise
     print(f"MERIT API listening on http://{host}:{port}")
     try:
         server.serve_forever()
@@ -202,3 +262,4 @@ def serve() -> None:
         print("\nShutting down MERIT API.")
     finally:
         server.server_close()
+        store.close()

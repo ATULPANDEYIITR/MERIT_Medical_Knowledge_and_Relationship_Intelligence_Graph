@@ -2,7 +2,7 @@
 
 MERIT is a local-first, API-driven knowledge graph for organizing medical concepts and their documented relationships. It stores concepts such as conditions, symptoms, medications, procedures, diagnostic tests, genes, anatomy, guidelines, organisms, and pathways. Typed directed edges connect those concepts and may retain evidence-source metadata.
 
-MERIT is a knowledge-management and research-support tool. It does **not** diagnose, triage, prescribe, assess patient-specific risk, or validate the clinical correctness of supplied information. Do not enter patient-identifiable information, medical records, credentials, or other sensitive personal data. Users are responsible for reviewing sources, licensing, accuracy, and currency before relying on graph content.
+MERIT 1.1.0 is a knowledge-management and research-support tool. It does **not** diagnose, triage, prescribe, assess patient-specific risk, or validate the clinical correctness of supplied information. Do not enter patient-identifiable information, medical records, credentials, or other sensitive personal data. Users are responsible for reviewing sources, licensing, accuracy, and currency before relying on graph content.
 
 ## Features
 
@@ -11,9 +11,13 @@ MERIT is a knowledge-management and research-support tool. It does **not** diagn
 - Directed relationship types for treatment association, symptom association, causation, diagnosis, contraindication, interaction, anatomy, testing, recommendations, and general links.
 - Search, filtering, and bounded pagination for concepts.
 - Breadth-first graph exploration with a maximum depth of five and a maximum of 200 returned concepts.
-- JSON graph export with a schema version.
+- Consistent JSON graph export with a schema version.
+- Aggregate statistics for total concepts, total relationships, and concept counts by category.
+- Readiness health checks that verify SQLite connectivity and report the database schema version.
 - Standard-library HTTP API. No third-party runtime packages are required.
-- Optional bearer-token protection, request body limits, safe JSON errors, and security response headers.
+- Optional bearer-token protection, request body limits, bounded query fields, safe JSON errors, and security response headers.
+- Fail-closed network binding: non-loopback interfaces require a bearer key of at least 32 characters.
+- OpenAPI 3.1 contract in `openapi.yaml`.
 - Docker image and Compose configuration for private, local deployment.
 
 ## Requirements
@@ -48,7 +52,7 @@ Copy `.env.example` to `.env` and set values in your shell or deployment environ
 | `MERIT_HOST` | `127.0.0.1` | Bind address. Keep loopback for local use. |
 | `MERIT_PORT` | `8000` | HTTP port. |
 | `MERIT_DB_PATH` | `data/merit.db` | SQLite database path. |
-| `MERIT_API_KEY` | unset | Optional bearer key. When set, it must contain at least 32 characters. Required on all API routes except `/health`. |
+| `MERIT_API_KEY` | unset | Optional for loopback-only development. Required when binding to a non-loopback address and must contain at least 32 characters. Required on all API routes except `/health`. |
 | `MERIT_MAX_BODY_BYTES` | `1048576` | Maximum request body size, from 1 byte to 10 MiB. |
 
 Example authenticated request:
@@ -57,7 +61,7 @@ Example authenticated request:
 curl -H "Authorization: Bearer $MERIT_API_KEY" http://127.0.0.1:8000/api/v1/entities
 ```
 
-The key is supplied through the `Authorization: Bearer <key>` header. Never put it in source control, URLs, or logs. Use a secret manager for deployed environments.
+The key is supplied through the `Authorization: Bearer <key>` header. Never put it in source control, URLs, or logs. Use a secret manager for deployed environments. The server refuses to bind to a non-loopback address unless a key is configured.
 
 ## API
 
@@ -65,7 +69,8 @@ All request and response bodies use JSON. Create/update inputs must be JSON obje
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/health` | Health check. Does not require a bearer key. |
+| `GET` | `/health` | Readiness check, including SQLite connectivity and schema version. Does not require a bearer key. |
+| `GET` | `/api/v1/stats` | Aggregate concept and relationship counts. |
 | `GET` | `/api/v1/entities?kind=condition&q=...&limit=50&offset=0` | Search and list concepts. `limit` is 1-200. |
 | `POST` | `/api/v1/entities` | Create a concept. |
 | `GET` | `/api/v1/entities/{id}` | Read a concept. |
@@ -110,7 +115,7 @@ main.py
               └── SQLite database (data/merit.db)
 ```
 
-Each database operation opens and closes its own SQLite connection. Foreign keys are enabled for every connection. Relationships use a directed source-to-target model and are traversed as connected edges by the graph endpoint. There is no external database or runtime service requirement.
+Each database operation opens and closes its own SQLite connection. Operations are serialized within the process to avoid shared-connection races. SQLite uses write-ahead logging for file-backed databases; shared in-memory databases are supported for tests. Schema version 1 is checked at startup, and databases from a future schema version are rejected rather than silently downgraded. Export reads concepts and relationships from one consistent database snapshot. Foreign keys are enabled for every connection. Relationships use a directed source-to-target model and are traversed as connected edges by the graph endpoint. There is no external database or runtime service requirement.
 
 ## Docker deployment
 
@@ -123,7 +128,7 @@ cp .env.example .env
 docker compose up --build -d
 ```
 
-The Compose file publishes the API on `127.0.0.1:8000` and persists the SQLite file in the `merit_data` volume. Check status with `docker compose ps` and logs with `docker compose logs`. Stop with `docker compose down`; the named database volume is retained. `docker compose down -v` removes that volume and its data, so do not use it unless data deletion is intended.
+The Compose file publishes the API on `127.0.0.1:8000` and persists the SQLite file in the `merit_data` volume. Set a strong `MERIT_API_KEY` before starting Compose because the container binds internally to `0.0.0.0`; startup is rejected without a key. Check status with `docker compose ps` and logs with `docker compose logs`. Stop with `docker compose down`; the named database volume is retained. `docker compose down -v` removes that volume and its data, so do not use it unless data deletion is intended.
 
 The container listens on its internal network interface. Compose binds the host port to loopback only. For remote access, place the service behind a correctly configured TLS reverse proxy, retain bearer authentication, restrict network access, back up the database, and review operational requirements before exposing it. No public cloud deployment or hosted URL is configured by this repository.
 
@@ -132,20 +137,26 @@ The container listens on its internal network interface. Compose binds the host 
 Run the complete standard-library test suite:
 
 ```bash
-python -m compileall -q src main.py tests
+python -m compileall -q src scripts main.py tests
 python -m unittest discover -s tests -v
 ```
 
-The tests cover entity CRUD and validation, relationship integrity and uniqueness, graph traversal, export pagination, API authentication, HTTP CRUD, malformed JSON, request-size limits, and missing routes. CI also runs Ruff for static linting and builds the Docker image.
+The tests cover entity CRUD and validation, relationship integrity and uniqueness, graph traversal, export pagination, in-memory persistence, schema-version protection, API authentication, remote-bind protection, aggregate statistics, HTTP CRUD, malformed JSON, content-type enforcement, request-size limits, bounded query fields, and JSON errors for unsupported methods. CI also runs Ruff for static linting and builds the Docker image.
+
+## API contract
+
+The OpenAPI 3.1 definition is maintained in [`openapi.yaml`](openapi.yaml). It describes the health, statistics, concept, relationship, graph, and export endpoints, including bearer authentication and response models.
 
 ## Troubleshooting
 
 - **Port already in use:** set `MERIT_PORT` to an available port, or change the host port mapping in Compose.
 - **Database cannot be opened:** verify that the parent directory exists and the process has write access. In Docker, keep the mounted data directory writable by the non-root container user.
 - **401 Authentication required:** send the configured key as `Authorization: Bearer <key>`. `/health` is intentionally unauthenticated.
+- **Server refuses to start on `0.0.0.0`:** set `MERIT_API_KEY` to a non-empty secret of at least 32 characters, or bind to `127.0.0.1` for local-only access.
+- **Database schema is newer:** upgrade the application before opening the database. MERIT refuses to change a database schema version it does not support.
 - **422 validation error:** check required fields, supported enumerations, UUID formatting, URL schemes, and request limits.
 - **409 relationship conflict:** an edge with the same source, target, and relationship type already exists.
-- **Data backup:** stop writes and copy the SQLite database file, or use SQLite's online backup facilities. Protect exported JSON and database backups as application data.
+- **Data backup:** use the included SQLite online-backup utility. For a local database run `python scripts/backup_database.py --destination backups/merit-backup.db`. For Docker Compose run `docker compose exec merit python scripts/backup_database.py --source /app/data/merit.db --destination /app/data/merit-backup.db`, then copy the backup out with `docker compose cp merit:/app/data/merit-backup.db ./merit-backup.db`. The utility verifies the backup with SQLite's integrity check and refuses to overwrite an existing destination. Protect backup files as application data.
 
 ## Scope and limitations
 

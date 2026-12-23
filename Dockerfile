@@ -9,6 +9,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 COPY main.py ./main.py
 COPY src ./src
+COPY scripts ./scripts
 RUN addgroup --system merit && adduser --system --ingroup merit merit \
     && mkdir -p /app/data \
     && chown -R merit:merit /app

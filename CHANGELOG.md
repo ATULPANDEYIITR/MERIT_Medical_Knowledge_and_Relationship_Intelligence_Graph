@@ -2,6 +2,27 @@
 
 All notable changes to MERIT are recorded here.
 
+## [1.1.0] - 2026-12-23
+
+### Added
+
+- Shared in-memory SQLite support with an explicit store lifecycle.
+- Schema-version checks that reject newer database versions instead of overwriting the version marker.
+- Consistent single-transaction JSON exports and graph reads.
+- Database readiness details and aggregate graph statistics endpoints.
+- Network binding protection that requires a strong bearer key on non-loopback interfaces.
+- JSON 405 handling, content-type enforcement, and a bounded query-string field count.
+- OpenAPI 3.1 contract and security reporting guidance.
+- Regression tests for the new database, API, and deployment boundaries.
+- A SQLite online-backup command with integrity verification and no-overwrite behavior.
+
+### Changed
+
+- Entity updates now read, validate, and write within one database transaction.
+- URL validation rejects invalid ports, missing hosts, and embedded credentials.
+- SQLite connection use is serialized within the process, with WAL for file-backed databases.
+- Project version updated to 1.1.0.
+
 ## [1.0.0] - 2026-12-23
 
 ### Added

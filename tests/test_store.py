@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 
-from src.merit.store import ConflictError, GraphStore, NotFoundError, ValidationError
+from src.merit.store import MAX_GRAPH_NODES, ConflictError, GraphStore, NotFoundError, ValidationError
 
 
 class GraphStoreTests(unittest.TestCase):
@@ -13,6 +14,7 @@ class GraphStoreTests(unittest.TestCase):
         self.store = GraphStore(Path(self.temp_dir.name) / "test.db")
 
     def tearDown(self) -> None:
+        self.store.close()
         self.temp_dir.cleanup()
 
     def entity(self, name: str, kind: str = "condition") -> dict:
@@ -35,10 +37,18 @@ class GraphStoreTests(unittest.TestCase):
     def test_entity_validation_rejects_unknown_kind_and_bad_url(self) -> None:
         with self.assertRaises(ValidationError):
             self.entity("Unknown", "patient")
-        with self.assertRaises(ValidationError):
-            self.store.create_entity({"name": "Bad source", "kind": "condition", "source_url": "javascript:alert(1)"})
+        for url in (
+            "javascript:alert(1)",
+            "https://example.org:99999/reference",
+            "https://user:password@example.org/reference",
+            "https:///missing-host",
+        ):
+            with self.subTest(url=url), self.assertRaises(ValidationError):
+                self.store.create_entity({"name": "Bad source", "kind": "condition", "source_url": url})
         with self.assertRaises(ValidationError):
             self.store.create_entity({"name": "Extra", "kind": "condition", "patient_id": "secret"})
+        with self.assertRaises(ValidationError):
+            self.store.create_entity({"name": "Null\x00byte", "kind": "condition"})
 
     def test_relationship_uniqueness_and_graph_traversal(self) -> None:
         condition = self.entity("Asthma")
@@ -88,6 +98,11 @@ class GraphStoreTests(unittest.TestCase):
             self.store.list_entities(limit=201)
         with self.assertRaises(NotFoundError):
             self.store.graph("00000000-0000-0000-0000-000000000000")
+        entity = self.entity("Bounded graph")
+        with self.assertRaises(ValidationError):
+            self.store.graph(entity["id"], max_nodes=0)
+        with self.assertRaises(ValidationError):
+            self.store.graph(entity["id"], max_nodes=MAX_GRAPH_NODES + 1)
 
     def test_graph_traverses_multiple_hops_without_repeating_nodes(self) -> None:
         one = self.entity("Concept one")
@@ -112,6 +127,35 @@ class GraphStoreTests(unittest.TestCase):
         exported = self.store.export_data()
         self.assertEqual(exported["schema_version"], 1)
         self.assertEqual(exported["entities"][0]["name"], "Migraine")
+
+    def test_stats_report_total_and_per_kind_counts(self) -> None:
+        self.entity("Migraine")
+        self.entity("Asthma")
+        self.entity("Wheezing", "symptom")
+        stats = self.store.stats()
+        self.assertEqual(stats["entity_count"], 3)
+        self.assertEqual(stats["relationship_count"], 0)
+        self.assertEqual(stats["entities_by_kind"], {"condition": 2, "symptom": 1})
+
+    def test_shared_in_memory_database_survives_between_operations(self) -> None:
+        memory_store = GraphStore(":memory:")
+        try:
+            created = memory_store.create_entity({"name": "Memory concept", "kind": "condition"})
+            self.assertEqual(memory_store.get_entity(created["id"])["name"], "Memory concept")
+            self.assertEqual(memory_store.health()["schema_version"], 1)
+        finally:
+            memory_store.close()
+        with self.assertRaises(RuntimeError):
+            memory_store.health()
+
+    def test_newer_database_schema_is_rejected_without_downgrade(self) -> None:
+        path = Path(self.temp_dir.name) / "future.db"
+        with sqlite3.connect(path) as connection:
+            connection.execute("PRAGMA user_version = 99")
+        with self.assertRaises(RuntimeError):
+            GraphStore(path)
+        with sqlite3.connect(path) as connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 99)
 
 
 if __name__ == "__main__":

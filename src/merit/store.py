@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import json
-from contextlib import contextmanager
 import sqlite3
+import threading
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,7 @@ RELATIONSHIP_TYPES = frozenset({
     "recommends", "related_to",
 })
 MAX_GRAPH_NODES = 200
+SCHEMA_VERSION = 1
 
 
 class ValidationError(ValueError):
@@ -50,6 +52,8 @@ def _text(value: Any, field: str, maximum: int, *, required: bool = False) -> st
         raise ValidationError(f"'{field}' must not be empty.")
     if len(cleaned) > maximum:
         raise ValidationError(f"'{field}' must be at most {maximum} characters.")
+    if "\x00" in cleaned:
+        raise ValidationError(f"'{field}' must not contain a NUL character.")
     return cleaned or None
 
 
@@ -57,9 +61,19 @@ def _url(value: Any, field: str) -> str | None:
     cleaned = _text(value, field, 2048)
     if cleaned is None:
         return None
-    parsed = urlparse(cleaned)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise ValidationError(f"'{field}' must be an absolute HTTP or HTTPS URL.")
+    try:
+        parsed = urlparse(cleaned)
+        hostname = parsed.hostname
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValidationError(f"'{field}' must be a valid absolute HTTP or HTTPS URL.") from exc
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        raise ValidationError(f"'{field}' must be an absolute HTTP or HTTPS URL without embedded credentials.")
     return cleaned
 
 
@@ -68,7 +82,7 @@ def _json_object(value: Any, field: str) -> str:
         raise ValidationError(f"'{field}' must be a JSON object.")
     try:
         return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, RecursionError) as exc:
         raise ValidationError(f"'{field}' must contain JSON-compatible values.") from exc
 
 
@@ -135,31 +149,55 @@ def validate_relationship(payload: Any) -> dict[str, Any]:
 
 
 class GraphStore:
-    """Thread-safe SQLite store; each operation owns its short-lived connection."""
+    """SQLite graph store with serialized short-lived connections."""
 
     def __init__(self, database_path: str | Path):
-        self.database_path = str(database_path)
-        if self.database_path != ":memory:":
+        requested_path = str(database_path)
+        self._lock = threading.RLock()
+        self._is_memory = requested_path == ":memory:"
+        self.database_path = (
+            f"file:merit-{uuid.uuid4()}?mode=memory&cache=shared"
+            if self._is_memory else requested_path
+        )
+        self._anchor_connection: sqlite3.Connection | None = None
+        self._closed = False
+        if not self._is_memory:
             Path(self.database_path).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
-        self.initialize()
+        else:
+            # A keeper connection makes a shared in-memory database survive between operations.
+            self._anchor_connection = self._connect()
+        try:
+            self.initialize()
+        except Exception:
+            self.close()
+            raise
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.database_path, timeout=10)
+        if self._closed:
+            raise RuntimeError("GraphStore is closed.")
+        connection = sqlite3.connect(
+            self.database_path,
+            timeout=10,
+            uri=self._is_memory,
+        )
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA busy_timeout = 10000")
+        connection.execute("PRAGMA synchronous = NORMAL")
         return connection
 
     @contextmanager
     def _connection(self):
-        connection = self._connect()
-        try:
-            yield connection
-            connection.commit()
-        except Exception:
-            connection.rollback()
-            raise
-        finally:
-            connection.close()
+        with self._lock:
+            connection = self._connect()
+            try:
+                yield connection
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+            finally:
+                connection.close()
 
     def initialize(self) -> None:
         schema = """
@@ -191,8 +229,30 @@ class GraphStore:
         CREATE INDEX IF NOT EXISTS idx_relationships_target ON relationships(target_id);
         """
         with self._connection() as connection:
-            connection.executescript(schema)
-            connection.execute("PRAGMA user_version = 1")
+            if not self._is_memory:
+                connection.execute("PRAGMA journal_mode = WAL")
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
+            if version > SCHEMA_VERSION:
+                raise RuntimeError(
+                    f"Database schema version {version} is newer than this application supports "
+                    f"({SCHEMA_VERSION}). Upgrade MERIT before opening this database."
+                )
+            if version < 1:
+                connection.executescript(
+                    "BEGIN IMMEDIATE;\n"
+                    + schema
+                    + f"\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;"
+                )
+
+    def close(self) -> None:
+        """Close the store and release any keeper connection for an in-memory database."""
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            if self._anchor_connection is not None:
+                self._anchor_connection.close()
+                self._anchor_connection = None
 
     @staticmethod
     def _entity(row: sqlite3.Row) -> dict[str, Any]:
@@ -203,6 +263,12 @@ class GraphStore:
     @staticmethod
     def _relationship(row: sqlite3.Row) -> dict[str, Any]:
         return dict(row)
+
+    def health(self) -> dict[str, Any]:
+        with self._connection() as connection:
+            connection.execute("SELECT 1").fetchone()
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
+        return {"status": "ok", "schema_version": version}
 
     def create_entity(self, payload: Any) -> dict[str, Any]:
         values = validate_entity(payload)
@@ -251,18 +317,22 @@ class GraphStore:
         return [self._entity(row) for row in rows]
 
     def update_entity(self, entity_id: str, payload: Any) -> dict[str, Any]:
-        current = self.get_entity(entity_id)
         changes = validate_entity(payload, partial=True)
         if not changes:
             raise ValidationError("At least one supported field must be supplied.")
-        merged = {
-            "name": current["name"], "kind": current["kind"], "description": current["description"],
-            "source": current["source"], "source_url": current["source_url"], "properties": current["properties"],
-        }
-        merged.update({k: json.loads(v) if k == "properties" else v for k, v in changes.items()})
-        values = validate_entity(merged)
         identifier, now = _identifier(entity_id, "entity_id"), utc_now()
         with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            current_row = connection.execute("SELECT * FROM entities WHERE id=?", (identifier,)).fetchone()
+            if current_row is None:
+                raise NotFoundError("Entity not found.")
+            current = self._entity(current_row)
+            merged = {
+                "name": current["name"], "kind": current["kind"], "description": current["description"],
+                "source": current["source"], "source_url": current["source_url"], "properties": current["properties"],
+            }
+            merged.update({k: json.loads(v) if k == "properties" else v for k, v in changes.items()})
+            values = validate_entity(merged)
             connection.execute(
                 "UPDATE entities SET name=?,kind=?,description=?,source=?,source_url=?,properties_json=?,updated_at=? WHERE id=?",
                 (values["name"], values["kind"], values.get("description"), values.get("source"),
@@ -323,53 +393,79 @@ class GraphStore:
                 raise NotFoundError("Relationship not found.")
 
     def graph(self, entity_id: str, *, depth: int = 1, max_nodes: int = MAX_GRAPH_NODES) -> dict[str, Any]:
-        start = self.get_entity(entity_id)
+        root_id = _identifier(entity_id, "entity_id")
         if not 1 <= depth <= 5:
             raise ValidationError("'depth' must be between 1 and 5.")
-        visited = {start["id"]}
-        frontier = {start["id"]}
+        if not 1 <= max_nodes <= MAX_GRAPH_NODES:
+            raise ValidationError(f"'max_nodes' must be between 1 and {MAX_GRAPH_NODES}.")
+        visited = {root_id}
+        frontier = {root_id}
         edges: dict[str, dict[str, Any]] = {}
         with self._connection() as connection:
+            connection.execute("BEGIN")
+            root_row = connection.execute("SELECT * FROM entities WHERE id=?", (root_id,)).fetchone()
+            if root_row is None:
+                raise NotFoundError("Entity not found.")
             for _ in range(depth):
                 if not frontier:
                     break
-                placeholders = ",".join("?" for _ in frontier)
+                ordered_frontier = sorted(frontier)
+                placeholders = ",".join("?" for _ in ordered_frontier)
                 rows = connection.execute(
                     f"SELECT * FROM relationships WHERE source_id IN ({placeholders}) OR target_id IN ({placeholders})",
-                    (*frontier, *frontier),
+                    (*ordered_frontier, *ordered_frontier),
                 ).fetchall()
                 next_frontier: set[str] = set()
                 for row in rows:
                     edge = self._relationship(row)
                     edges[edge["id"]] = edge
-                    neighbor = edge["target_id"] if edge["source_id"] in frontier else edge["source_id"]
-                    if neighbor not in visited:
-                        if len(visited) >= max_nodes:
-                            raise ValidationError(f"Graph traversal is limited to {max_nodes} entities.")
-                        visited.add(neighbor)
-                        next_frontier.add(neighbor)
+                    if edge["source_id"] in frontier and edge["target_id"] not in visited:
+                        neighbor = edge["target_id"]
+                    elif edge["target_id"] in frontier and edge["source_id"] not in visited:
+                        neighbor = edge["source_id"]
+                    else:
+                        continue
+                    if len(visited) >= max_nodes:
+                        raise ValidationError(f"Graph traversal is limited to {max_nodes} entities.")
+                    visited.add(neighbor)
+                    next_frontier.add(neighbor)
                 frontier = next_frontier
             identifiers = sorted(visited)
             placeholders = ",".join("?" for _ in identifiers)
             entity_rows = connection.execute(
                 f"SELECT * FROM entities WHERE id IN ({placeholders}) ORDER BY name COLLATE NOCASE,id", identifiers
             ).fetchall()
-        return {"root_id": start["id"], "depth": depth,
+        return {"root_id": root_id, "depth": depth,
                 "entities": [self._entity(row) for row in entity_rows],
                 "relationships": sorted(edges.values(), key=lambda edge: edge["id"])}
 
-    def export_data(self) -> dict[str, Any]:
-        entities: list[dict[str, Any]] = []
-        offset = 0
-        while True:
-            page = self.list_entities(limit=200, offset=offset)
-            entities.extend(page)
-            if len(page) < 200:
-                break
-            offset += 200
+    def stats(self) -> dict[str, Any]:
+        with self._connection() as connection:
+            connection.execute("BEGIN")
+            entity_count = connection.execute("SELECT COUNT(*) FROM entities").fetchone()[0]
+            relationship_count = connection.execute("SELECT COUNT(*) FROM relationships").fetchone()[0]
+            kind_rows = connection.execute(
+                "SELECT kind, COUNT(*) AS count FROM entities GROUP BY kind ORDER BY kind"
+            ).fetchall()
         return {
-            "schema_version": 1,
+            "entity_count": entity_count,
+            "relationship_count": relationship_count,
+            "entities_by_kind": {row["kind"]: row["count"] for row in kind_rows},
+        }
+
+    def export_data(self) -> dict[str, Any]:
+        # Both tables are read in one explicit transaction for a consistent export snapshot.
+        with self._connection() as connection:
+            connection.execute("BEGIN")
+            entity_rows = connection.execute(
+                "SELECT * FROM entities ORDER BY name COLLATE NOCASE, id"
+            ).fetchall()
+            relationship_rows = connection.execute(
+                "SELECT * FROM relationships ORDER BY created_at, id"
+            ).fetchall()
+        return {
+            "schema_version": SCHEMA_VERSION,
             "exported_at": utc_now(),
-            "entities": entities,
-            "relationships": self.list_relationships(),
+            "entities": [self._entity(row) for row in entity_rows],
+            "relationships": [self._relationship(row) for row in relationship_rows],
         }
