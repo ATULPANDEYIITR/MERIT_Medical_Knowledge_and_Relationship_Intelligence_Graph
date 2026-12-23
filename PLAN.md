@@ -12,17 +12,17 @@
 - [x] Add reproducible local run instructions and container deployment configuration.
 - [x] Add CI for static linting, tests, and Docker build.
 - [x] Document architecture, configuration, API usage, security boundaries, and troubleshooting.
-- [ ] Verify a fresh clone build and tests on GitHub Actions after push.
-- [ ] Create the requested Git tag and release after final verification (tag creation is not exposed by the available GitHub connection).
-- [ ] Deploy to a hosted environment (no deployment target or hosting credentials are configured).
+- [x] Verify a clean GitHub Actions checkout, lint, compile, test, and Docker image build. Run 51227780952 passed on all four jobs.
+- [ ] Create the `backup-before-agent` Git tag and a release. The available GitHub connection does not expose tag or release creation.
+- [ ] Deploy to a hosted environment. No hosting target or credentials are configured.
 
 ## Prioritized milestones
 
-1. **M1 - Reliable graph core:** SQLite schema, validation, CRUD, edge integrity, traversal, and export.
-2. **M2 - API and security:** HTTP endpoints, request bounds, optional bearer auth, safe errors, and local-only defaults.
-3. **M3 - Quality gates:** unit/integration coverage, linting, CI, and container build.
-4. **M4 - Operations and documentation:** configuration, persistence, backup guidance, architecture, limitations, and troubleshooting.
-5. **M5 - Release and hosting:** Git tag/release and deployment only when the required repository action and hosting environment are available.
+1. **M1 - Reliable graph core:** SQLite schema, validation, CRUD, edge integrity, traversal, and export. Completed.
+2. **M2 - API and security:** HTTP endpoints, request bounds, optional bearer auth, safe errors, and local-only defaults. Completed.
+3. **M3 - Quality gates:** unit/integration coverage, CI, linting, and container build. Completed.
+4. **M4 - Operations and documentation:** configuration, persistence, backup guidance, architecture, limitations, and troubleshooting. Completed.
+5. **M5 - Release and hosting:** Git tag/release and deployment remain blocked by unavailable GitHub tag/release actions and missing hosting target/credentials.
 
 ## Engineering decisions
 
