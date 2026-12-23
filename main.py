@@ -1,10 +1,6 @@
-"""
-MERIT_Medical_Knowledge_and_Relationship_Intelligence_Graph
-"""
-
-def main():
-    print("Project initialized successfully.")
+"""Run the MERIT medical knowledge graph API."""
+from src.merit.api import serve
 
 
 if __name__ == "__main__":
-    main()
+    serve()
