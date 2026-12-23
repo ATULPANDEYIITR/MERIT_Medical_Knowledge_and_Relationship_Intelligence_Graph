@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import uuid
@@ -22,7 +23,20 @@ RELATIONSHIP_TYPES = frozenset({
 })
 MAX_GRAPH_NODES = 200
 MAX_GRAPH_RELATIONSHIPS = 1000
-SCHEMA_VERSION = 1
+MAX_EVIDENCE_RECORDS_PER_PAGE = 200
+EVIDENCE_TYPES = frozenset({
+    "clinical_guideline", "systematic_review", "meta_analysis", "randomized_trial",
+    "non_randomized_trial", "cohort_study", "case_control", "cross_sectional",
+    "case_series", "case_report", "narrative_review", "textbook", "other",
+})
+EVIDENCE_GRADES = frozenset({"not_assessed", "high", "moderate", "low", "very_low"})
+EVIDENCE_REVIEW_STATUSES = frozenset({
+    "unreviewed", "accepted_for_research", "rejected", "needs_more_information",
+})
+EVIDENCE_REVIEW_DECISIONS = frozenset({
+    "accepted_for_research", "rejected", "needs_more_information",
+})
+SCHEMA_VERSION = 2
 
 
 class ValidationError(ValueError):
@@ -149,6 +163,77 @@ def validate_relationship(payload: Any) -> dict[str, Any]:
     }
 
 
+def validate_evidence_record(payload: Any) -> dict[str, Any]:
+    """Validate a structured source record attached to one graph relationship."""
+    if not isinstance(payload, dict):
+        raise ValidationError("Request body must be a JSON object.")
+    allowed = {
+        "title", "evidence_type", "source_name", "citation", "doi",
+        "url", "published_year", "evidence_grade", "grade_rationale",
+    }
+    unknown = set(payload) - allowed
+    if unknown:
+        raise ValidationError(f"Unknown evidence fields: {', '.join(sorted(unknown))}.")
+    if not {"title", "evidence_type"}.issubset(payload):
+        raise ValidationError("'title' and 'evidence_type' are required.")
+
+    title = _text(payload["title"], "title", 500, required=True)
+    evidence_type = _text(payload["evidence_type"], "evidence_type", 40, required=True)
+    if evidence_type not in EVIDENCE_TYPES:
+        raise ValidationError(f"'evidence_type' must be one of: {', '.join(sorted(EVIDENCE_TYPES))}.")
+
+    doi = _text(payload.get("doi"), "doi", 255)
+    if doi:
+        doi = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", doi, flags=re.IGNORECASE)
+        if not re.fullmatch(r"10\.\d{4,9}/\S+", doi, flags=re.IGNORECASE):
+            raise ValidationError("'doi' must be a valid DOI identifier.")
+    published_year = payload.get("published_year")
+    if published_year is not None:
+        if isinstance(published_year, bool) or not isinstance(published_year, int):
+            raise ValidationError("'published_year' must be an integer.")
+        if not 1000 <= published_year <= 2100:
+            raise ValidationError("'published_year' must be between 1000 and 2100.")
+
+    evidence_grade = _text(payload.get("evidence_grade", "not_assessed"), "evidence_grade", 20, required=True)
+    if evidence_grade not in EVIDENCE_GRADES:
+        raise ValidationError(f"'evidence_grade' must be one of: {', '.join(sorted(EVIDENCE_GRADES))}.")
+
+    return {
+        "title": title,
+        "evidence_type": evidence_type,
+        "source_name": _text(payload.get("source_name"), "source_name", 200),
+        "citation": _text(payload.get("citation"), "citation", 3000),
+        "doi": doi,
+        "url": _url(payload.get("url"), "url"),
+        "published_year": published_year,
+        "evidence_grade": evidence_grade,
+        "grade_rationale": _text(payload.get("grade_rationale"), "grade_rationale", 2000),
+    }
+
+
+def validate_evidence_review(payload: Any) -> dict[str, Any]:
+    """Validate a human-attributed research intake decision."""
+    if not isinstance(payload, dict):
+        raise ValidationError("Request body must be a JSON object.")
+    allowed = {"decision", "reviewer", "notes"}
+    unknown = set(payload) - allowed
+    if unknown:
+        raise ValidationError(f"Unknown review fields: {', '.join(sorted(unknown))}.")
+    if not {"decision", "reviewer"}.issubset(payload):
+        raise ValidationError("'decision' and 'reviewer' are required.")
+    decision = _text(payload["decision"], "decision", 40, required=True)
+    if decision not in EVIDENCE_REVIEW_DECISIONS:
+        raise ValidationError(
+            f"'decision' must be one of: {', '.join(sorted(EVIDENCE_REVIEW_DECISIONS))}."
+        )
+    return {
+        "decision": decision,
+        "reviewer": _text(payload["reviewer"], "reviewer", 200, required=True),
+        "notes": _text(payload.get("notes"), "notes", 2000),
+    }
+
+
+
 class GraphStore:
     """SQLite graph store with serialized short-lived connections."""
 
@@ -201,7 +286,7 @@ class GraphStore:
                 connection.close()
 
     def initialize(self) -> None:
-        schema = """
+        base_schema = """
         CREATE TABLE IF NOT EXISTS entities (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
@@ -229,6 +314,48 @@ class GraphStore:
         CREATE INDEX IF NOT EXISTS idx_relationships_source ON relationships(source_id);
         CREATE INDEX IF NOT EXISTS idx_relationships_target ON relationships(target_id);
         """
+        evidence_schema = """
+        CREATE TABLE IF NOT EXISTS evidence_records (
+            id TEXT PRIMARY KEY,
+            relationship_id TEXT NOT NULL REFERENCES relationships(id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            evidence_type TEXT NOT NULL,
+            source_name TEXT,
+            citation TEXT,
+            doi TEXT,
+            url TEXT,
+            published_year INTEGER,
+            evidence_grade TEXT NOT NULL DEFAULT 'not_assessed',
+            grade_rationale TEXT,
+            review_status TEXT NOT NULL DEFAULT 'unreviewed',
+            last_reviewed_by TEXT,
+            last_reviewed_at TEXT,
+            created_at TEXT NOT NULL,
+            CHECK(evidence_type IN ('clinical_guideline','systematic_review','meta_analysis','randomized_trial','non_randomized_trial','cohort_study','case_control','cross_sectional','case_series','case_report','narrative_review','textbook','other')),
+            CHECK(evidence_grade IN ('not_assessed','high','moderate','low','very_low')),
+            CHECK(review_status IN ('unreviewed','accepted_for_research','rejected','needs_more_information')),
+            CHECK(published_year IS NULL OR published_year BETWEEN 1000 AND 2100)
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_evidence_relationship_doi
+            ON evidence_records(relationship_id, doi COLLATE NOCASE) WHERE doi IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_evidence_relationship_created
+            ON evidence_records(relationship_id, created_at, id);
+        CREATE INDEX IF NOT EXISTS idx_evidence_review_status
+            ON evidence_records(review_status, created_at);
+        CREATE TABLE IF NOT EXISTS evidence_reviews (
+            id TEXT PRIMARY KEY,
+            evidence_id TEXT NOT NULL REFERENCES evidence_records(id) ON DELETE CASCADE,
+            previous_status TEXT NOT NULL,
+            new_status TEXT NOT NULL,
+            reviewer TEXT NOT NULL,
+            notes TEXT,
+            created_at TEXT NOT NULL,
+            CHECK(previous_status IN ('unreviewed','accepted_for_research','rejected','needs_more_information')),
+            CHECK(new_status IN ('accepted_for_research','rejected','needs_more_information'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_evidence_reviews_evidence_created
+            ON evidence_reviews(evidence_id, created_at, id);
+        """
         with self._connection() as connection:
             if not self._is_memory:
                 connection.execute("PRAGMA journal_mode = WAL")
@@ -241,8 +368,15 @@ class GraphStore:
             if version < 1:
                 connection.executescript(
                     "BEGIN IMMEDIATE;\n"
-                    + schema
-                    + f"\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;"
+                    + base_schema
+                    + "\nPRAGMA user_version = 1;\nCOMMIT;"
+                )
+                version = 1
+            if version < 2:
+                connection.executescript(
+                    "BEGIN IMMEDIATE;\n"
+                    + evidence_schema
+                    + "\nPRAGMA user_version = 2;\nCOMMIT;"
                 )
 
     def close(self) -> None:
@@ -405,6 +539,136 @@ class GraphStore:
             if cursor.rowcount == 0:
                 raise NotFoundError("Relationship not found.")
 
+    @staticmethod
+    def _evidence(row: sqlite3.Row) -> dict[str, Any]:
+        return dict(row)
+
+    @staticmethod
+    def _evidence_review(row: sqlite3.Row) -> dict[str, Any]:
+        return dict(row)
+
+    def create_evidence(self, relationship_id: str, payload: Any) -> dict[str, Any]:
+        relationship_identifier = _identifier(relationship_id, "relationship_id")
+        values = validate_evidence_record(payload)
+        identifier, now = str(uuid.uuid4()), utc_now()
+        try:
+            with self._connection() as connection:
+                if connection.execute(
+                    "SELECT 1 FROM relationships WHERE id=?", (relationship_identifier,)
+                ).fetchone() is None:
+                    raise NotFoundError("Relationship not found.")
+                connection.execute(
+                    "INSERT INTO evidence_records("
+                    "id,relationship_id,title,evidence_type,source_name,citation,doi,url,published_year,"
+                    "evidence_grade,grade_rationale,review_status,created_at"
+                    ") VALUES(?,?,?,?,?,?,?,?,?,?,?,'unreviewed',?)",
+                    (
+                        identifier, relationship_identifier, values["title"], values["evidence_type"],
+                        values.get("source_name"), values.get("citation"), values.get("doi"), values.get("url"),
+                        values.get("published_year"), values["evidence_grade"], values.get("grade_rationale"), now,
+                    ),
+                )
+                row = connection.execute(
+                    "SELECT * FROM evidence_records WHERE id=?", (identifier,)
+                ).fetchone()
+                return self._evidence(row)
+        except sqlite3.IntegrityError as exc:
+            if "unique" in str(exc).lower():
+                raise ConflictError("This DOI is already recorded for the relationship.") from exc
+            raise ConflictError("Evidence record violates a database constraint.") from exc
+
+    def get_evidence(self, evidence_id: str) -> dict[str, Any]:
+        identifier = _identifier(evidence_id, "evidence_id")
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM evidence_records WHERE id=?", (identifier,)
+            ).fetchone()
+        if row is None:
+            raise NotFoundError("Evidence record not found.")
+        return self._evidence(row)
+
+    def list_evidence(
+        self,
+        relationship_id: str,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        identifier = _identifier(relationship_id, "relationship_id")
+        if not 1 <= limit <= MAX_EVIDENCE_RECORDS_PER_PAGE or offset < 0:
+            raise ValidationError(
+                f"'limit' must be 1-{MAX_EVIDENCE_RECORDS_PER_PAGE} and 'offset' must be non-negative."
+            )
+        with self._connection() as connection:
+            if connection.execute(
+                "SELECT 1 FROM relationships WHERE id=?", (identifier,)
+            ).fetchone() is None:
+                raise NotFoundError("Relationship not found.")
+            rows = connection.execute(
+                "SELECT * FROM evidence_records WHERE relationship_id=? ORDER BY created_at,id LIMIT ? OFFSET ?",
+                (identifier, limit, offset),
+            ).fetchall()
+        return [self._evidence(row) for row in rows]
+
+    def review_evidence(self, evidence_id: str, payload: Any) -> dict[str, Any]:
+        identifier = _identifier(evidence_id, "evidence_id")
+        values = validate_evidence_review(payload)
+        review_identifier, now = str(uuid.uuid4()), utc_now()
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            current = connection.execute(
+                "SELECT * FROM evidence_records WHERE id=?", (identifier,)
+            ).fetchone()
+            if current is None:
+                raise NotFoundError("Evidence record not found.")
+            previous_status = current["review_status"]
+            connection.execute(
+                "INSERT INTO evidence_reviews("
+                "id,evidence_id,previous_status,new_status,reviewer,notes,created_at"
+                ") VALUES(?,?,?,?,?,?,?)",
+                (
+                    review_identifier, identifier, previous_status, values["decision"],
+                    values["reviewer"], values.get("notes"), now,
+                ),
+            )
+            connection.execute(
+                "UPDATE evidence_records SET review_status=?,last_reviewed_by=?,last_reviewed_at=? WHERE id=?",
+                (values["decision"], values["reviewer"], now, identifier),
+            )
+            evidence_row = connection.execute(
+                "SELECT * FROM evidence_records WHERE id=?", (identifier,)
+            ).fetchone()
+            review_row = connection.execute(
+                "SELECT * FROM evidence_reviews WHERE id=?", (review_identifier,)
+            ).fetchone()
+        return {
+            "evidence": self._evidence(evidence_row),
+            "review": self._evidence_review(review_row),
+        }
+
+    def list_evidence_reviews(
+        self,
+        evidence_id: str,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        identifier = _identifier(evidence_id, "evidence_id")
+        if not 1 <= limit <= MAX_EVIDENCE_RECORDS_PER_PAGE or offset < 0:
+            raise ValidationError(
+                f"'limit' must be 1-{MAX_EVIDENCE_RECORDS_PER_PAGE} and 'offset' must be non-negative."
+            )
+        with self._connection() as connection:
+            if connection.execute(
+                "SELECT 1 FROM evidence_records WHERE id=?", (identifier,)
+            ).fetchone() is None:
+                raise NotFoundError("Evidence record not found.")
+            rows = connection.execute(
+                "SELECT * FROM evidence_reviews WHERE evidence_id=? ORDER BY created_at,id LIMIT ? OFFSET ?",
+                (identifier, limit, offset),
+            ).fetchall()
+        return [self._evidence_review(row) for row in rows]
+
     def graph(
         self,
         entity_id: str,
@@ -477,17 +741,27 @@ class GraphStore:
             connection.execute("BEGIN")
             entity_count = connection.execute("SELECT COUNT(*) FROM entities").fetchone()[0]
             relationship_count = connection.execute("SELECT COUNT(*) FROM relationships").fetchone()[0]
+            evidence_count = connection.execute("SELECT COUNT(*) FROM evidence_records").fetchone()[0]
+            evidence_review_count = connection.execute("SELECT COUNT(*) FROM evidence_reviews").fetchone()[0]
             kind_rows = connection.execute(
                 "SELECT kind, COUNT(*) AS count FROM entities GROUP BY kind ORDER BY kind"
+            ).fetchall()
+            evidence_status_rows = connection.execute(
+                "SELECT review_status, COUNT(*) AS count FROM evidence_records GROUP BY review_status ORDER BY review_status"
             ).fetchall()
         return {
             "entity_count": entity_count,
             "relationship_count": relationship_count,
+            "evidence_count": evidence_count,
+            "evidence_review_count": evidence_review_count,
             "entities_by_kind": {row["kind"]: row["count"] for row in kind_rows},
+            "evidence_by_review_status": {
+                row["review_status"]: row["count"] for row in evidence_status_rows
+            },
         }
 
     def export_data(self) -> dict[str, Any]:
-        # Both tables are read in one explicit transaction for a consistent export snapshot.
+        # All graph and provenance tables are read from one consistent SQLite snapshot.
         with self._connection() as connection:
             connection.execute("BEGIN")
             entity_rows = connection.execute(
@@ -496,9 +770,17 @@ class GraphStore:
             relationship_rows = connection.execute(
                 "SELECT * FROM relationships ORDER BY created_at, id"
             ).fetchall()
+            evidence_rows = connection.execute(
+                "SELECT * FROM evidence_records ORDER BY created_at, id"
+            ).fetchall()
+            review_rows = connection.execute(
+                "SELECT * FROM evidence_reviews ORDER BY created_at, id"
+            ).fetchall()
         return {
             "schema_version": SCHEMA_VERSION,
             "exported_at": utc_now(),
             "entities": [self._entity(row) for row in entity_rows],
             "relationships": [self._relationship(row) for row in relationship_rows],
+            "evidence_records": [self._evidence(row) for row in evidence_rows],
+            "evidence_reviews": [self._evidence_review(row) for row in review_rows],
         }

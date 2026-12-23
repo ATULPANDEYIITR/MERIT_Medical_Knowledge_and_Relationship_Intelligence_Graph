@@ -54,7 +54,7 @@ def make_handler(store: GraphStore, *, api_key: str | None = None,
                  max_body_bytes: int = DEFAULT_MAX_BODY_BYTES):
     """Create an isolated request handler bound to a store and optional API key."""
     class MERITRequestHandler(BaseHTTPRequestHandler):
-        server_version = "MERIT/1.1"
+        server_version = "MERIT/1.2"
         sys_version = ""
 
         def log_message(self, format: str, *args: Any) -> None:
@@ -199,6 +199,36 @@ def make_handler(store: GraphStore, *, api_key: str | None = None,
                         return
                     if method == "POST":
                         self._send(201, {"item": store.create_relationship(self._body())})
+                        return
+                if path.startswith("/api/v1/relationships/") and path.endswith("/evidence"):
+                    relationship_id = path.removeprefix("/api/v1/relationships/").removesuffix("/evidence")
+                    if relationship_id and "/" not in relationship_id:
+                        if method == "GET":
+                            limit = _positive_int(query.get("limit", [None])[0], "limit", 100)
+                            offset = _positive_int(query.get("offset", [None])[0], "offset", 0)
+                            items = store.list_evidence(relationship_id, limit=limit, offset=offset)
+                            self._send(200, {"items": items, "limit": limit, "offset": offset})
+                            return
+                        if method == "POST":
+                            self._send(201, {"item": store.create_evidence(relationship_id, self._body())})
+                            return
+                if path.startswith("/api/v1/evidence/"):
+                    evidence_path = path.removeprefix("/api/v1/evidence/")
+                    if evidence_path.endswith("/reviews"):
+                        evidence_id = evidence_path.removesuffix("/reviews")
+                        if evidence_id and "/" not in evidence_id:
+                            if method == "GET":
+                                limit = _positive_int(query.get("limit", [None])[0], "limit", 100)
+                                offset = _positive_int(query.get("offset", [None])[0], "offset", 0)
+                                items = store.list_evidence_reviews(evidence_id, limit=limit, offset=offset)
+                                self._send(200, {"items": items, "limit": limit, "offset": offset})
+                                return
+                            if method == "POST":
+                                result = store.review_evidence(evidence_id, self._body())
+                                self._send(201, result)
+                                return
+                    elif evidence_path and "/" not in evidence_path and method == "GET":
+                        self._send(200, {"item": store.get_evidence(evidence_path)})
                         return
                 if path.startswith("/api/v1/relationships/") and method == "DELETE":
                     relationship_id = path.removeprefix("/api/v1/relationships/")

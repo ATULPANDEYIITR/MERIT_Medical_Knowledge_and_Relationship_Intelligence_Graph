@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: MERIT Medical Knowledge Graph API
-  version: 1.1.0
+  version: 1.2.0
   description: >-
     Local-first API for organizing medical concepts and their documented
     relationships. This API is not a diagnostic or treatment system.
@@ -16,6 +16,7 @@ tags:
   - name: Entities
   - name: Relationships
   - name: Graph
+  - name: Evidence
   - name: Export
 paths:
   /health:
@@ -260,6 +261,135 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+  /api/v1/relationships/{relationship_id}/evidence:
+    parameters:
+      - name: relationship_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Evidence]
+      summary: List structured evidence records for a relationship
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        "200":
+          description: A page of source records.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EvidencePage" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    post:
+      tags: [Evidence]
+      summary: Attach a structured source record to a relationship
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EvidenceCreate" }
+      responses:
+        "201":
+          description: Evidence source created with an unreviewed status.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  item: { $ref: "#/components/schemas/EvidenceRecord" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/evidence/{evidence_id}:
+    get:
+      tags: [Evidence]
+      summary: Read one structured evidence source
+      parameters:
+        - name: evidence_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Evidence source record.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  item: { $ref: "#/components/schemas/EvidenceRecord" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/evidence/{evidence_id}/reviews:
+    parameters:
+      - name: evidence_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Evidence]
+      summary: Retrieve append-only research review history
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        "200":
+          description: A page of review decisions.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EvidenceReviewPage" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      tags: [Evidence]
+      summary: Record a research intake review decision
+      description: >-
+        The decision is a research catalog workflow label only. It is not a
+        clinical evidence endorsement, patient-specific assessment, or proof
+        that the named reviewer identity has been verified.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EvidenceReviewCreate" }
+      responses:
+        "201":
+          description: Review decision and updated evidence status.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EvidenceReviewResult" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/ValidationError"
   /api/v1/graph:
     get:
       tags: [Graph]
@@ -371,13 +501,111 @@ components:
         created_at: { type: string, format: date-time }
     Statistics:
       type: object
-      required: [entity_count, relationship_count, entities_by_kind]
+      required: [entity_count, relationship_count, evidence_count, evidence_review_count, entities_by_kind, evidence_by_review_status]
       properties:
         entity_count: { type: integer, minimum: 0 }
         relationship_count: { type: integer, minimum: 0 }
+        evidence_count: { type: integer, minimum: 0 }
+        evidence_review_count: { type: integer, minimum: 0 }
         entities_by_kind:
           type: object
           additionalProperties: { type: integer, minimum: 0 }
+        evidence_by_review_status:
+          type: object
+          additionalProperties: { type: integer, minimum: 0 }
+    EvidenceType:
+      type: string
+      enum: [clinical_guideline, systematic_review, meta_analysis, randomized_trial, non_randomized_trial, cohort_study, case_control, cross_sectional, case_series, case_report, narrative_review, textbook, other]
+    EvidenceGrade:
+      type: string
+      description: User-supplied classification. MERIT does not calculate or clinically validate this value.
+      enum: [not_assessed, high, moderate, low, very_low]
+    EvidenceReviewStatus:
+      type: string
+      description: Research intake status only. Accepted for research does not mean clinically validated or endorsed.
+      enum: [unreviewed, accepted_for_research, rejected, needs_more_information]
+    EvidenceReviewDecision:
+      type: string
+      enum: [accepted_for_research, rejected, needs_more_information]
+    EvidenceCreate:
+      type: object
+      additionalProperties: false
+      required: [title, evidence_type]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 500 }
+        evidence_type: { $ref: "#/components/schemas/EvidenceType" }
+        source_name: { type: [string, "null"], maxLength: 200 }
+        citation: { type: [string, "null"], maxLength: 3000 }
+        doi: { type: [string, "null"], maxLength: 255, pattern: "^10\\.[0-9]{4,9}/\\S+$" }
+        url: { type: [string, "null"], format: uri, maxLength: 2048 }
+        published_year: { type: [integer, "null"], minimum: 1000, maximum: 2100 }
+        evidence_grade:
+          allOf:
+            - $ref: "#/components/schemas/EvidenceGrade"
+          default: not_assessed
+        grade_rationale: { type: [string, "null"], maxLength: 2000 }
+    EvidenceRecord:
+      type: object
+      required: [id, relationship_id, title, evidence_type, evidence_grade, review_status, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        relationship_id: { type: string, format: uuid }
+        title: { type: string }
+        evidence_type: { $ref: "#/components/schemas/EvidenceType" }
+        source_name: { type: [string, "null"] }
+        citation: { type: [string, "null"] }
+        doi: { type: [string, "null"] }
+        url: { type: [string, "null"], format: uri }
+        published_year: { type: [integer, "null"], minimum: 1000, maximum: 2100 }
+        evidence_grade: { $ref: "#/components/schemas/EvidenceGrade" }
+        grade_rationale: { type: [string, "null"] }
+        review_status: { $ref: "#/components/schemas/EvidenceReviewStatus" }
+        last_reviewed_by: { type: [string, "null"] }
+        last_reviewed_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+    EvidenceReviewCreate:
+      type: object
+      additionalProperties: false
+      required: [decision, reviewer]
+      properties:
+        decision: { $ref: "#/components/schemas/EvidenceReviewDecision" }
+        reviewer: { type: string, minLength: 1, maxLength: 200 }
+        notes: { type: [string, "null"], maxLength: 2000 }
+    EvidenceReview:
+      type: object
+      required: [id, evidence_id, previous_status, new_status, reviewer, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        evidence_id: { type: string, format: uuid }
+        previous_status: { $ref: "#/components/schemas/EvidenceReviewStatus" }
+        new_status: { $ref: "#/components/schemas/EvidenceReviewDecision" }
+        reviewer: { type: string }
+        notes: { type: [string, "null"] }
+        created_at: { type: string, format: date-time }
+    EvidencePage:
+      type: object
+      required: [items, limit, offset]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/EvidenceRecord" }
+        limit: { type: integer }
+        offset: { type: integer }
+    EvidenceReviewPage:
+      type: object
+      required: [items, limit, offset]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/EvidenceReview" }
+        limit: { type: integer }
+        offset: { type: integer }
+    EvidenceReviewResult:
+      type: object
+      required: [evidence, review]
+      properties:
+        evidence: { $ref: "#/components/schemas/EvidenceRecord" }
+        review: { $ref: "#/components/schemas/EvidenceReview" }
     Graph:
       type: object
       required: [root_id, depth, entities, relationships]
@@ -394,9 +622,9 @@ components:
           items: { $ref: "#/components/schemas/Relationship" }
     GraphExport:
       type: object
-      required: [schema_version, exported_at, entities, relationships]
+      required: [schema_version, exported_at, entities, relationships, evidence_records, evidence_reviews]
       properties:
-        schema_version: { type: integer, const: 1 }
+        schema_version: { type: integer, const: 2 }
         exported_at: { type: string, format: date-time }
         entities:
           type: array
@@ -404,6 +632,12 @@ components:
         relationships:
           type: array
           items: { $ref: "#/components/schemas/Relationship" }
+        evidence_records:
+          type: array
+          items: { $ref: "#/components/schemas/EvidenceRecord" }
+        evidence_reviews:
+          type: array
+          items: { $ref: "#/components/schemas/EvidenceReview" }
     ApiError:
       type: object
       required: [error, status]

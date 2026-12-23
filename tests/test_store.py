@@ -164,8 +164,187 @@ class GraphStoreTests(unittest.TestCase):
     def test_export_contains_schema_version_and_graph(self) -> None:
         self.entity("Migraine")
         exported = self.store.export_data()
-        self.assertEqual(exported["schema_version"], 1)
+        self.assertEqual(exported["schema_version"], 2)
         self.assertEqual(exported["entities"][0]["name"], "Migraine")
+
+
+
+    def relationship(self) -> dict:
+        source = self.entity("Evidence source concept")
+        target = self.entity("Evidence target concept", "symptom")
+        return self.store.create_relationship({
+            "source_id": source["id"],
+            "target_id": target["id"],
+            "relation_type": "associated_with",
+        })
+
+    def test_evidence_record_creation_and_doi_deduplication(self) -> None:
+        relationship = self.relationship()
+        evidence = self.store.create_evidence(relationship["id"], {
+            "title": "Illustrative research publication",
+            "evidence_type": "systematic_review",
+            "source_name": "Example Journal",
+            "doi": "https://doi.org/10.1000/Example.DOI",
+            "published_year": 2024,
+            "citation": "Author A. Illustrative research publication. Example Journal. 2024.",
+        })
+        self.assertEqual(evidence["doi"], "10.1000/Example.DOI")
+        self.assertEqual(evidence["review_status"], "unreviewed")
+        self.assertEqual(evidence["evidence_grade"], "not_assessed")
+        with self.assertRaises(ConflictError):
+            self.store.create_evidence(relationship["id"], {
+                "title": "Duplicate DOI entry",
+                "evidence_type": "other",
+                "doi": "10.1000/example.doi",
+            })
+        self.assertEqual(len(self.store.list_evidence(relationship["id"])), 1)
+
+    def test_evidence_validation_rejects_invalid_doi_year_and_type(self) -> None:
+        relationship = self.relationship()
+        invalid_payloads = [
+            {"title": "Bad DOI", "evidence_type": "other", "doi": "not-a-doi"},
+            {"title": "Bad year", "evidence_type": "other", "published_year": True},
+            {"title": "Out of range", "evidence_type": "other", "published_year": 999},
+            {"title": "Bad type", "evidence_type": "patient_record"},
+            {"title": "Unknown", "evidence_type": "other", "patient_id": "not-allowed"},
+            {"title": "Bad URL", "evidence_type": "other", "url": "javascript:alert(1)"},
+        ]
+        for payload in invalid_payloads:
+            with self.subTest(payload=payload), self.assertRaises(ValidationError):
+                self.store.create_evidence(relationship["id"], payload)
+
+    def test_evidence_requires_an_existing_relationship(self) -> None:
+        with self.assertRaises(NotFoundError):
+            self.store.create_evidence("00000000-0000-0000-0000-000000000000", {
+                "title": "Unattached evidence",
+                "evidence_type": "other",
+            })
+
+    def test_evidence_review_history_is_append_only_and_tracks_transitions(self) -> None:
+        relationship = self.relationship()
+        evidence = self.store.create_evidence(relationship["id"], {
+            "title": "Research source for review history",
+            "evidence_type": "cohort_study",
+        })
+        first = self.store.review_evidence(evidence["id"], {
+            "decision": "accepted_for_research",
+            "reviewer": "Research reviewer A",
+            "notes": "Accepted for research indexing; no clinical validation implied.",
+        })
+        self.assertEqual(first["evidence"]["review_status"], "accepted_for_research")
+        self.assertEqual(first["review"]["previous_status"], "unreviewed")
+        second = self.store.review_evidence(evidence["id"], {
+            "decision": "needs_more_information",
+            "reviewer": "Research reviewer B",
+            "notes": "Request full-text source and methods.",
+        })
+        self.assertEqual(second["evidence"]["review_status"], "needs_more_information")
+        history = self.store.list_evidence_reviews(evidence["id"])
+        self.assertEqual(len(history), 2)
+        self.assertEqual(history[0]["new_status"], "accepted_for_research")
+        self.assertEqual(history[1]["previous_status"], "accepted_for_research")
+        self.assertEqual(history[1]["new_status"], "needs_more_information")
+
+    def test_evidence_review_rejects_unknown_decisions_and_missing_reviewer(self) -> None:
+        relationship = self.relationship()
+        evidence = self.store.create_evidence(relationship["id"], {
+            "title": "Research source",
+            "evidence_type": "other",
+        })
+        for payload in (
+            {"decision": "clinically_verified", "reviewer": "Reviewer"},
+            {"decision": "rejected"},
+            {"decision": "rejected", "reviewer": "Reviewer", "extra": "not allowed"},
+        ):
+            with self.subTest(payload=payload), self.assertRaises(ValidationError):
+                self.store.review_evidence(evidence["id"], payload)
+
+    def test_evidence_and_review_records_are_included_in_export_and_stats(self) -> None:
+        relationship = self.relationship()
+        evidence = self.store.create_evidence(relationship["id"], {
+            "title": "Exported source",
+            "evidence_type": "clinical_guideline",
+            "evidence_grade": "moderate",
+        })
+        self.store.review_evidence(evidence["id"], {
+            "decision": "accepted_for_research",
+            "reviewer": "Reviewer",
+        })
+        exported = self.store.export_data()
+        self.assertEqual(exported["schema_version"], 2)
+        self.assertEqual(len(exported["evidence_records"]), 1)
+        self.assertEqual(len(exported["evidence_reviews"]), 1)
+        stats = self.store.stats()
+        self.assertEqual(stats["evidence_count"], 1)
+        self.assertEqual(stats["evidence_review_count"], 1)
+        self.assertEqual(stats["evidence_by_review_status"], {"accepted_for_research": 1})
+
+    def test_deleting_relationship_cascades_evidence_and_review_history(self) -> None:
+        relationship = self.relationship()
+        evidence = self.store.create_evidence(relationship["id"], {
+            "title": "Cascaded source",
+            "evidence_type": "other",
+        })
+        self.store.review_evidence(evidence["id"], {
+            "decision": "rejected",
+            "reviewer": "Reviewer",
+        })
+        self.store.delete_relationship(relationship["id"])
+        with sqlite3.connect(self.store.database_path) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM evidence_records").fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM evidence_reviews").fetchone()[0], 0)
+
+    def test_version_one_database_migrates_without_losing_graph_data(self) -> None:
+        path = Path(self.temp_dir.name) / "legacy-v1.db"
+        entity_a = "11111111-1111-4111-8111-111111111111"
+        relationship_id = "33333333-3333-4333-8333-333333333333"
+        with sqlite3.connect(path) as connection:
+            connection.executescript("""
+                CREATE TABLE entities (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL,
+                    description TEXT, source TEXT, source_url TEXT,
+                    properties_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                CREATE INDEX idx_entities_kind_name ON entities(kind, name COLLATE NOCASE);
+                CREATE TABLE relationships (
+                    id TEXT PRIMARY KEY,
+                    source_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+                    target_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+                    relation_type TEXT NOT NULL, description TEXT, evidence_source TEXT,
+                    evidence_url TEXT, created_at TEXT NOT NULL,
+                    UNIQUE(source_id, target_id, relation_type), CHECK(source_id <> target_id)
+                );
+                CREATE INDEX idx_relationships_source ON relationships(source_id);
+                CREATE INDEX idx_relationships_target ON relationships(target_id);
+                INSERT INTO entities VALUES(
+                    '11111111-1111-4111-8111-111111111111','Legacy source','condition',
+                    NULL,NULL,NULL,'{}','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z'
+                );
+                INSERT INTO entities VALUES(
+                    '22222222-2222-4222-8222-222222222222','Legacy target','symptom',
+                    NULL,NULL,NULL,'{}','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z'
+                );
+                INSERT INTO relationships VALUES(
+                    '33333333-3333-4333-8333-333333333333',
+                    '11111111-1111-4111-8111-111111111111',
+                    '22222222-2222-4222-8222-222222222222',
+                    'associated_with',NULL,'Legacy provenance',NULL,'2026-01-01T00:00:00Z'
+                );
+                PRAGMA user_version = 1;
+            """)
+        migrated = GraphStore(path)
+        try:
+            self.assertEqual(migrated.health()["schema_version"], 2)
+            self.assertEqual(migrated.get_entity(entity_a)["name"], "Legacy source")
+            self.assertEqual(migrated.list_relationships()[0]["evidence_source"], "Legacy provenance")
+            created = migrated.create_evidence(relationship_id, {
+                "title": "Evidence added after migration",
+                "evidence_type": "other",
+            })
+            self.assertEqual(created["relationship_id"], relationship_id)
+        finally:
+            migrated.close()
 
     def test_stats_report_total_and_per_kind_counts(self) -> None:
         self.entity("Migraine")
@@ -181,7 +360,7 @@ class GraphStoreTests(unittest.TestCase):
         try:
             created = memory_store.create_entity({"name": "Memory concept", "kind": "condition"})
             self.assertEqual(memory_store.get_entity(created["id"])["name"], "Memory concept")
-            self.assertEqual(memory_store.health()["schema_version"], 1)
+            self.assertEqual(memory_store.health()["schema_version"], 2)
         finally:
             memory_store.close()
         with self.assertRaises(RuntimeError):

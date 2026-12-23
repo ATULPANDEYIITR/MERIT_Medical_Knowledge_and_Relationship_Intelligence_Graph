@@ -2,7 +2,7 @@
 
 ## Current status
 
-MERIT 1.1.0 is committed to main. The latest application, API hardening, tests, OpenAPI contract, database backup utility, and Docker build have passed GitHub Actions on Python 3.11, 3.12, and 3.13.
+MERIT 1.2.0 adds structured evidence records and an auditable research intake review workflow. The schema-v1-to-v2 migration, storage methods, API routes, OpenAPI contract, and regression tests are prepared for verification. The previous 1.1.0 release remains verified.
 
 ## Baseline
 
@@ -12,7 +12,7 @@ MERIT 1.1.0 is committed to main. The latest application, API hardening, tests, 
 - No GitHub Actions workflows, open issues, or pull requests existed at baseline.
 - Original state preserved on backup-before-agent, which continues to point to the original commit.
 
-## Completed
+## Completed in prior versions
 
 - [x] Built SQLite persistence for medical concepts and typed directed relationships.
 - [x] Added strict concept/relationship validation, provenance fields, JSON properties, UUIDs, uniqueness, foreign-key constraints, and timestamps.
@@ -28,32 +28,40 @@ MERIT 1.1.0 is committed to main. The latest application, API hardening, tests, 
 - [x] Added SQLite online-backup utility with integrity verification and no-overwrite publication.
 - [x] Added OpenAPI 3.1 API contract and SECURITY.md.
 - [x] Added Dockerfile, Docker Compose, and a minimized Docker build context.
-- [x] Added 28 unit and HTTP integration tests, including graph limits, relationship pagination, backup verification, and HTTP connection behavior.
-- [x] Added GitHub Actions matrix for Python 3.11, 3.12, and 3.13, plus Docker image build.
-- [x] Added README, PLAN, CHANGELOG, .env.example, .gitignore, and progress records.
+- [x] Verified the prior 1.1.0 code and documentation state with 28 tests passing on Python 3.11, 3.12, and 3.13 plus a successful Docker build.
 
-## Latest verification
+## Implemented in 1.2.0, verification pending
 
-- Final code commit: 13e798b (https://github.com/ATULPANDEYIITR/MERIT_Medical_Knowledge_and_Relationship_Intelligence_Graph/commit/13e798b9defc7c5858f29e20f6d23f98e3fa4468).
-- CI run: 51230018228 (https://github.com/ATULPANDEYIITR/MERIT_Medical_Knowledge_and_Relationship_Intelligence_Graph/actions/runs/51230018228), conclusion success.
-- Python 3.11: Ruff lint, compilation, and 28 tests passed.
-- Python 3.12: Ruff lint, compilation, and 28 tests passed.
-- Python 3.13: Ruff lint, compilation, and 28 tests passed.
-- Docker image build: passed.
-- GitHub-hosted runners checked out the committed branch state before running all checks.
-- The execution shell could not resolve github.com, preventing a local git clone. Repository reads and commits used the authenticated GitHub connection; CI independently verified a clean checkout.
-- No secret, patient record, external medical dataset, licensed terminology source, or third-party runtime dependency was added.
+- [x] Added schema version 2 with a transactionally applied migration from schema version 1.
+- [x] Added structured evidence records linked to relationships.
+- [x] Added evidence source type, citation, DOI, URL, publication year, user-supplied evidence grade, and rationale validation.
+- [x] Added DOI de-duplication scoped to a relationship.
+- [x] Added research intake review status and append-only review decision records.
+- [x] Added API endpoints for attaching/listing evidence and reading evidence/review history.
+- [x] Added evidence counts/status counts to statistics and evidence/review data to consistent exports.
+- [x] Added tests for migration, source validation, duplicate DOI, review transitions, export, cascade behavior, and API workflows.
+- [x] Updated package version, README, CHANGELOG, and OpenAPI contract to 1.2.0.
+
+## Verification evidence
+
+- Prior verified CI: run 51230340525 on commit 0baedd43dd7bc1865c656533477847fff2421746; all Python 3.11/3.12/3.13 lint, compile, and 28-test jobs passed, and Docker image build passed.
+- 1.2.0 CI verification will be recorded after the new commit is pushed and its workflow completes.
+- No secret, patient record, clinical dataset, or licensed terminology data is added.
+- Evidence grades and review decisions are user supplied; they are not independently verified or clinically adjudicated.
 
 ## Remaining blockers and boundaries
 
-- [ ] Create the requested Git tag and GitHub release. The connected GitHub interface does not expose tag/release creation, although the original backup branch is present.
-- [ ] Deploy to a hosted environment. No hosting target, project mapping, or deployment credentials are configured. The private loopback-bound Compose configuration is ready, and its image build passes.
-- [ ] Before clinical use, source licensed/approved medical terminology, add evidence governance and review workflows, and complete clinical, privacy, security, and regulatory assessment. MERIT is not a clinical decision support system.
+- [ ] Create the requested Git tag and GitHub release. The connected GitHub interface does not expose tag/release creation; the original backup branch remains intact.
+- [ ] Deploy to a hosted environment. No hosting target, project mapping, or deployment credentials are configured. The private loopback-bound Compose configuration remains available.
+- [ ] Before clinical use, source licensed/approved medical terminology, add clinical evidence governance and expert review, and complete privacy, security, and regulatory assessments. MERIT is not a clinical decision support system.
 
 ## Engineering decisions
 
 - Use Python's standard library and SQLite to avoid third-party runtime package supply-chain risk.
 - Preserve relationship direction and use bounded traversal to prevent unexpectedly large graph responses.
-- Treat external URLs as stored provenance only; MERIT does not fetch them.
+- Preserve old relationship-level evidence_source and evidence_url fields during migration.
+- Structured evidence records are immutable through the API; review decisions are appended with previous/new status and an attributed reviewer label.
+- Reviewer labels are not identity-verified; research acceptance is not clinical endorsement.
+- Treat external URLs as stored provenance only; MERIT does not fetch or authenticate them.
 - Default to loopback binding; require a strong bearer key for non-loopback listening.
 - Never bundle medical claims or datasets without source rights and domain review.

@@ -2,7 +2,7 @@
 
 MERIT is a local-first, API-driven knowledge graph for organizing medical concepts and their documented relationships. It stores concepts such as conditions, symptoms, medications, procedures, diagnostic tests, genes, anatomy, guidelines, organisms, and pathways. Typed directed edges connect those concepts and may retain evidence-source metadata.
 
-MERIT 1.1.0 is a knowledge-management and research-support tool. It does **not** diagnose, triage, prescribe, assess patient-specific risk, or validate the clinical correctness of supplied information. Do not enter patient-identifiable information, medical records, credentials, or other sensitive personal data. Users are responsible for reviewing sources, licensing, accuracy, and currency before relying on graph content.
+MERIT 1.2.0 is a knowledge-management and research-support tool. It does **not** diagnose, triage, prescribe, assess patient-specific risk, or validate the clinical correctness of supplied information. Do not enter patient-identifiable information, medical records, credentials, or other sensitive personal data. Users are responsible for reviewing sources, licensing, accuracy, and currency before relying on graph content.
 
 ## Features
 
@@ -12,7 +12,9 @@ MERIT 1.1.0 is a knowledge-management and research-support tool. It does **not**
 - Search, filtering, and bounded pagination for concepts.
 - Breadth-first graph exploration with a maximum depth of five and a maximum of 200 returned concepts.
 - Consistent JSON graph export with a schema version.
-- Aggregate statistics for total concepts, total relationships, and concept counts by category.
+- Structured, multi-source evidence records attached to individual relationships, with DOI and publication metadata.
+- Append-only research intake review history with explicit unreviewed, accepted-for-research, rejected, and needs-more-information states.
+- Aggregate statistics for concepts, relationships, evidence records, review events, and evidence review statuses.
 - Readiness health checks that verify SQLite connectivity and report the database schema version.
 - Standard-library HTTP API. No third-party runtime packages are required.
 - Optional bearer-token protection, request body limits, bounded query fields, safe JSON errors, and security response headers.
@@ -70,7 +72,7 @@ All request and response bodies use JSON. Create/update inputs must be JSON obje
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/health` | Readiness check, including SQLite connectivity and schema version. Does not require a bearer key. |
-| `GET` | `/api/v1/stats` | Aggregate concept and relationship counts. |
+| `GET` | `/api/v1/stats` | Aggregate concepts, relationships, evidence records, and review-status counts. |
 | `GET` | `/api/v1/entities?kind=condition&q=...&limit=50&offset=0` | Search and list concepts. `limit` is 1-200. |
 | `POST` | `/api/v1/entities` | Create a concept. |
 | `GET` | `/api/v1/entities/{id}` | Read a concept. |
@@ -78,9 +80,14 @@ All request and response bodies use JSON. Create/update inputs must be JSON obje
 | `DELETE` | `/api/v1/entities/{id}` | Delete a concept and its attached relationships. |
 | `GET` | `/api/v1/relationships?entity_id={id}&type=treats&limit=100&offset=0` | List relationships with optional endpoint/type filters and bounded pagination (`limit` 1-200). |
 | `POST` | `/api/v1/relationships` | Create a directed relationship. |
-| `DELETE` | `/api/v1/relationships/{id}` | Delete a relationship. |
+| `DELETE` | `/api/v1/relationships/{id}` | Delete a relationship and its attached evidence/review records. |
+| `POST` | `/api/v1/relationships/{id}/evidence` | Attach structured evidence provenance to a relationship. |
+| `GET` | `/api/v1/relationships/{id}/evidence?limit=100&offset=0` | List evidence records for a relationship. |
+| `GET` | `/api/v1/evidence/{id}` | Read one evidence record. |
+| `POST` | `/api/v1/evidence/{id}/reviews` | Append a research intake review decision. |
+| `GET` | `/api/v1/evidence/{id}/reviews` | Read the evidence record's review history. |
 | `GET` | `/api/v1/graph?entity_id={id}&depth=2` | Explore the connected graph, depth 1-5, maximum 200 concepts and 1,000 relationships per response. |
-| `GET` | `/api/v1/export` | Export all concepts and relationships as JSON. |
+| `GET` | `/api/v1/export` | Export concepts, relationships, evidence records, and review history as JSON. |
 
 ### Create a concept
 
@@ -106,6 +113,14 @@ curl -X POST http://127.0.0.1:8000/api/v1/relationships \
 
 Allowed relationship types: `treats`, `symptom_of`, `associated_with`, `causes`, `diagnosed_by`, `contraindicated_with`, `interacts_with`, `part_of`, `tests_for`, `recommends`, and `related_to`. A source and target must exist; self-links and duplicate edges of the same type are rejected.
 
+### Evidence provenance and research review
+
+Attach one or more structured evidence records to a relationship. Each record can include a title, source type, source name, citation text, DOI, URL, publication year, and a user-supplied evidence grade with rationale. Supported source types include clinical guidelines, systematic reviews, meta-analyses, randomized and non-randomized trials, observational studies, case reports, textbooks, and other source material.
+
+New evidence records begin with review status `unreviewed`. A reviewer can append one of three research intake decisions: `accepted_for_research`, `rejected`, or `needs_more_information`. Every decision stores the previous status, new status, reviewer label, notes, and timestamp in an append-only review history. Review history is returned separately and included in the complete graph export. Evidence metadata is read-only through this API; a relationship deletion cascades to its evidence records and review history.
+
+**Important interpretation limits:** `accepted_for_research` means accepted into the project's research catalogue workflow only. It does not mean clinically validated, endorsed, safe, effective, or suitable for patient care. Evidence grades are user-supplied labels; MERIT does not calculate, verify, or adjudicate them. The reviewer value is a supplied attribution string, not a verified user identity. DOI and URL formats are checked, but external sources are not fetched or authenticated. Legacy `evidence_source` and `evidence_url` fields on relationships remain intact for compatibility and are not automatically converted into structured evidence records.
+
 ## Architecture
 
 ```text
@@ -115,7 +130,7 @@ main.py
               └── SQLite database (data/merit.db)
 ```
 
-Each database operation opens and closes its own SQLite connection. Operations are serialized within the process to avoid shared-connection races. HTTP client sockets have a 30-second request timeout. Rejected oversized or malformed requests close the connection to prevent unread request bytes from being reused. SQLite uses write-ahead logging for file-backed databases; shared in-memory databases are supported for tests. Schema version 1 is checked at startup, and databases from a future schema version are rejected rather than silently downgraded. Export reads concepts and relationships from one consistent database snapshot. Foreign keys are enabled for every connection. Relationships use a directed source-to-target model and are traversed as connected edges by the graph endpoint. There is no external database or runtime service requirement.
+Each database operation opens and closes its own SQLite connection. Operations are serialized within the process to avoid shared-connection races. HTTP client sockets have a 30-second request timeout. Rejected oversized or malformed requests close the connection to prevent unread request bytes from being reused. SQLite uses write-ahead logging for file-backed databases; shared in-memory databases are supported for tests. Schema version 2 is checked at startup; existing schema-version-1 databases are migrated transactionally without dropping concept or relationship data, and databases from a future schema version are rejected rather than silently downgraded. Export reads concepts, relationships, evidence records, and review history from one consistent database snapshot. Foreign keys are enabled for every connection. Relationships use a directed source-to-target model and are traversed as connected edges by the graph endpoint. There is no external database or runtime service requirement.
 
 ## Docker deployment
 
@@ -141,11 +156,11 @@ python -m compileall -q src scripts main.py tests
 python -m unittest discover -s tests -v
 ```
 
-The tests cover entity CRUD and validation, relationship integrity and uniqueness, graph traversal, export pagination, in-memory persistence, schema-version protection, API authentication, remote-bind protection, aggregate statistics, HTTP CRUD, malformed JSON, content-type enforcement, request-size limits, bounded query fields, and JSON errors for unsupported methods. CI also runs Ruff for static linting and builds the Docker image.
+The tests cover entity CRUD and validation, relationship integrity and uniqueness, graph traversal and limits, evidence creation and DOI de-duplication, research review history, schema migration, evidence export, backup integrity, API authentication, remote-bind protection, HTTP CRUD, malformed JSON, content-type enforcement, request-size limits, bounded query fields, and JSON errors for unsupported methods. CI also runs Ruff for static linting and builds the Docker image.
 
 ## API contract
 
-The OpenAPI 3.1 definition is maintained in [`openapi.yaml`](openapi.yaml). It describes the health, statistics, concept, relationship, graph, and export endpoints, including bearer authentication and response models.
+The OpenAPI 3.1 definition is maintained in [`openapi.yaml`](openapi.yaml). It describes the health, statistics, concept, relationship, evidence, research-review, graph, and export endpoints, including bearer authentication and response models.
 
 ## Troubleshooting
 

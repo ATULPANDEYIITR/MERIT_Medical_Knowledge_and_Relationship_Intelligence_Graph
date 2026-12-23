@@ -2,6 +2,31 @@
 
 All notable changes to MERIT are recorded here.
 
+## [1.2.0] - 2026-12-23
+
+### Added
+
+- Schema version 2 with an automatic transactional migration from version 1.
+- Structured evidence records attached to medical graph relationships.
+- DOI normalization and validation, source types, citation metadata, publication years, and user-supplied evidence grades.
+- Append-only research intake review history with reviewer attribution, notes, status transitions, and timestamps.
+- API endpoints to create/list relationship evidence, read evidence records, and append/list review decisions.
+- Evidence and review counts in graph statistics and complete version-2 exports.
+- Migration, evidence validation, DOI uniqueness, audit-history, export, cascade, and HTTP API regression tests.
+
+### Changed
+
+- Project version updated to 1.2.0.
+- README and OpenAPI contract now document structured evidence provenance and the research review lifecycle.
+- Existing relationship-level evidence_source and evidence_url fields remain available for backward compatibility.
+
+### Interpretation and safety
+
+- Research intake decisions do not represent clinical validation or endorsement.
+- Evidence grades are user-supplied labels and are not automatically calculated or verified.
+- Reviewer labels are not authenticated identity claims.
+- No patient data, medical knowledge datasets, or licensed terminology content is bundled.
+
 ## [1.1.0] - 2026-12-23
 
 ### Added

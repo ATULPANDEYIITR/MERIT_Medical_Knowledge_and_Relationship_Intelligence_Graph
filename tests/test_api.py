@@ -115,6 +115,119 @@ class ApiTests(unittest.TestCase):
         status, error = self.request("GET", f"/api/v1/relationships?entity_id={root_id}&limit=201")
         self.assertEqual(status, 422)
 
+
+
+    def test_evidence_records_and_review_history_api(self) -> None:
+        status, source = self.request(
+            "POST", "/api/v1/entities", {"name": "Evidence API source", "kind": "condition"}
+        )
+        self.assertEqual(status, 201)
+        status, target = self.request(
+            "POST", "/api/v1/entities", {"name": "Evidence API target", "kind": "symptom"}
+        )
+        self.assertEqual(status, 201)
+        status, relationship = self.request("POST", "/api/v1/relationships", {
+            "source_id": source["item"]["id"],
+            "target_id": target["item"]["id"],
+            "relation_type": "associated_with",
+        })
+        self.assertEqual(status, 201)
+        relationship_id = relationship["item"]["id"]
+
+        status, created = self.request(
+            "POST", f"/api/v1/relationships/{relationship_id}/evidence", {
+                "title": "Illustrative systematic review",
+                "evidence_type": "systematic_review",
+                "source_name": "Example Journal",
+                "doi": "10.1000/merit.api.evidence",
+                "published_year": 2025,
+                "evidence_grade": "moderate",
+                "grade_rationale": "Example user-supplied rating, not a clinical assessment.",
+            }
+        )
+        self.assertEqual(status, 201)
+        evidence_id = created["item"]["id"]
+        self.assertEqual(created["item"]["review_status"], "unreviewed")
+
+        status, listed = self.request(
+            "GET", f"/api/v1/relationships/{relationship_id}/evidence?limit=10"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(len(listed["items"]), 1)
+        self.assertEqual(listed["items"][0]["id"], evidence_id)
+
+        status, fetched = self.request("GET", f"/api/v1/evidence/{evidence_id}")
+        self.assertEqual(status, 200)
+        self.assertEqual(fetched["item"]["doi"], "10.1000/merit.api.evidence")
+
+        status, reviewed = self.request("POST", f"/api/v1/evidence/{evidence_id}/reviews", {
+            "decision": "accepted_for_research",
+            "reviewer": "API test reviewer",
+            "notes": "Accepted for research indexing only.",
+        })
+        self.assertEqual(status, 201)
+        self.assertEqual(reviewed["evidence"]["review_status"], "accepted_for_research")
+        self.assertEqual(reviewed["review"]["previous_status"], "unreviewed")
+
+        status, history = self.request("GET", f"/api/v1/evidence/{evidence_id}/reviews")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(history["items"]), 1)
+        self.assertEqual(history["items"][0]["reviewer"], "API test reviewer")
+
+        status, stats = self.request("GET", "/api/v1/stats")
+        self.assertEqual(status, 200)
+        self.assertEqual(stats["evidence_count"], 1)
+        self.assertEqual(stats["evidence_review_count"], 1)
+
+        status, exported = self.request("GET", "/api/v1/export")
+        self.assertEqual(status, 200)
+        self.assertEqual(exported["schema_version"], 2)
+        self.assertEqual(len(exported["evidence_records"]), 1)
+        self.assertEqual(len(exported["evidence_reviews"]), 1)
+
+    def test_evidence_api_rejects_invalid_and_duplicate_doi(self) -> None:
+        status, source = self.request(
+            "POST", "/api/v1/entities", {"name": "Evidence source", "kind": "condition"}
+        )
+        self.assertEqual(status, 201)
+        status, target = self.request(
+            "POST", "/api/v1/entities", {"name": "Evidence target", "kind": "symptom"}
+        )
+        self.assertEqual(status, 201)
+        status, relationship = self.request("POST", "/api/v1/relationships", {
+            "source_id": source["item"]["id"],
+            "target_id": target["item"]["id"],
+            "relation_type": "related_to",
+        })
+        relationship_id = relationship["item"]["id"]
+
+        status, invalid = self.request(
+            "POST", f"/api/v1/relationships/{relationship_id}/evidence", {
+                "title": "Invalid DOI record", "evidence_type": "other", "doi": "not-a-doi",
+            }
+        )
+        self.assertEqual(status, 422)
+        self.assertEqual(invalid["status"], 422)
+        status, created = self.request(
+            "POST", f"/api/v1/relationships/{relationship_id}/evidence", {
+                "title": "Valid DOI record", "evidence_type": "other", "doi": "10.1000/unique.api.doi",
+            }
+        )
+        self.assertEqual(status, 201)
+        self.assertEqual(created["item"]["review_status"], "unreviewed")
+        status, conflict = self.request(
+            "POST", f"/api/v1/relationships/{relationship_id}/evidence", {
+                "title": "Duplicate DOI record", "evidence_type": "other", "doi": "10.1000/unique.api.doi",
+            }
+        )
+        self.assertEqual(status, 409)
+        self.assertEqual(conflict["status"], 409)
+
+    def test_evidence_routes_require_authentication(self) -> None:
+        status, result = self.request("GET", "/api/v1/evidence/00000000-0000-0000-0000-000000000000", auth=False)
+        self.assertEqual(status, 401)
+        self.assertIn("Authentication", result["error"])
+
     def test_stats_endpoint(self) -> None:
         self.request("POST", "/api/v1/entities", {"name": "Example condition", "kind": "condition"})
         status, stats = self.request("GET", "/api/v1/stats")
