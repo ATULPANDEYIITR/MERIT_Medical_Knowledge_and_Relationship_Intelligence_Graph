@@ -5,7 +5,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from src.merit.store import MAX_GRAPH_NODES, ConflictError, GraphStore, NotFoundError, ValidationError
+from src.merit.store import (
+    MAX_GRAPH_NODES,
+    MAX_GRAPH_RELATIONSHIPS,
+    ConflictError,
+    GraphStore,
+    NotFoundError,
+    ValidationError,
+)
 
 
 class GraphStoreTests(unittest.TestCase):
@@ -116,6 +123,38 @@ class GraphStoreTests(unittest.TestCase):
         self.assertEqual(len(depth_two["entities"]), 3)
         with self.assertRaises(ValidationError):
             self.store.graph(one["id"], depth=6)
+
+
+    def test_relationship_listing_is_paginated(self) -> None:
+        root = self.entity("Root concept")
+        targets = [self.entity(f"Target {index}", "symptom") for index in range(3)]
+        for target in targets:
+            self.store.create_relationship({
+                "source_id": root["id"],
+                "target_id": target["id"],
+                "relation_type": "related_to",
+            })
+        first_page = self.store.list_relationships(entity_id=root["id"], limit=2)
+        second_page = self.store.list_relationships(entity_id=root["id"], limit=2, offset=2)
+        self.assertEqual(len(first_page), 2)
+        self.assertEqual(len(second_page), 1)
+        self.assertTrue({edge["id"] for edge in first_page}.isdisjoint({edge["id"] for edge in second_page}))
+        with self.assertRaises(ValidationError):
+            self.store.list_relationships(limit=201)
+
+    def test_graph_relationship_limit_is_enforced(self) -> None:
+        root = self.entity("Relationship limit root")
+        targets = [self.entity(f"Neighbor {index}", "symptom") for index in range(2)]
+        for target in targets:
+            self.store.create_relationship({
+                "source_id": root["id"],
+                "target_id": target["id"],
+                "relation_type": "related_to",
+            })
+        with self.assertRaises(ValidationError):
+            self.store.graph(root["id"], max_relationships=1)
+        with self.assertRaises(ValidationError):
+            self.store.graph(root["id"], max_relationships=MAX_GRAPH_RELATIONSHIPS + 1)
 
     def test_export_is_not_truncated_at_one_page(self) -> None:
         for index in range(205):

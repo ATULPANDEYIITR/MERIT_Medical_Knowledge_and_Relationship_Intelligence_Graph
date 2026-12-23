@@ -76,10 +76,10 @@ All request and response bodies use JSON. Create/update inputs must be JSON obje
 | `GET` | `/api/v1/entities/{id}` | Read a concept. |
 | `PATCH` | `/api/v1/entities/{id}` | Update supplied concept fields. |
 | `DELETE` | `/api/v1/entities/{id}` | Delete a concept and its attached relationships. |
-| `GET` | `/api/v1/relationships?entity_id={id}&type=treats` | List relationships, optionally filtered by endpoint or type. |
+| `GET` | `/api/v1/relationships?entity_id={id}&type=treats&limit=100&offset=0` | List relationships with optional endpoint/type filters and bounded pagination (`limit` 1-200). |
 | `POST` | `/api/v1/relationships` | Create a directed relationship. |
 | `DELETE` | `/api/v1/relationships/{id}` | Delete a relationship. |
-| `GET` | `/api/v1/graph?entity_id={id}&depth=2` | Explore the connected graph, with depth 1-5. |
+| `GET` | `/api/v1/graph?entity_id={id}&depth=2` | Explore the connected graph, depth 1-5, maximum 200 concepts and 1,000 relationships per response. |
 | `GET` | `/api/v1/export` | Export all concepts and relationships as JSON. |
 
 ### Create a concept
@@ -115,7 +115,7 @@ main.py
               └── SQLite database (data/merit.db)
 ```
 
-Each database operation opens and closes its own SQLite connection. Operations are serialized within the process to avoid shared-connection races. SQLite uses write-ahead logging for file-backed databases; shared in-memory databases are supported for tests. Schema version 1 is checked at startup, and databases from a future schema version are rejected rather than silently downgraded. Export reads concepts and relationships from one consistent database snapshot. Foreign keys are enabled for every connection. Relationships use a directed source-to-target model and are traversed as connected edges by the graph endpoint. There is no external database or runtime service requirement.
+Each database operation opens and closes its own SQLite connection. Operations are serialized within the process to avoid shared-connection races. HTTP client sockets have a 30-second request timeout. Rejected oversized or malformed requests close the connection to prevent unread request bytes from being reused. SQLite uses write-ahead logging for file-backed databases; shared in-memory databases are supported for tests. Schema version 1 is checked at startup, and databases from a future schema version are rejected rather than silently downgraded. Export reads concepts and relationships from one consistent database snapshot. Foreign keys are enabled for every connection. Relationships use a directed source-to-target model and are traversed as connected edges by the graph endpoint. There is no external database or runtime service requirement.
 
 ## Docker deployment
 

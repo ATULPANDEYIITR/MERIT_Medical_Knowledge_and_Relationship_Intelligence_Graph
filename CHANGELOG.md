@@ -15,6 +15,8 @@ All notable changes to MERIT are recorded here.
 - OpenAPI 3.1 contract and security reporting guidance.
 - Regression tests for the new database, API, and deployment boundaries.
 - A SQLite online-backup command with integrity verification and no-overwrite behavior.
+- Paginated relationship listing and a 1,000-edge graph response ceiling.
+- A 30-second client request timeout and connection closure for rejected or malformed requests.
 
 ### Changed
 

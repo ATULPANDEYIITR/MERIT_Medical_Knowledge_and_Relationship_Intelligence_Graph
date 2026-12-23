@@ -77,6 +77,44 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(len(listed["items"]), 1)
 
+
+    def test_relationship_endpoint_supports_pagination(self) -> None:
+        status, created = self.request(
+            "POST", "/api/v1/entities", {"name": "Relationship root", "kind": "condition"}
+        )
+        self.assertEqual(status, 201)
+        root_id = created["item"]["id"]
+        targets = []
+        for index in range(3):
+            status, created = self.request(
+                "POST", "/api/v1/entities", {"name": f"Relationship target {index}", "kind": "symptom"}
+            )
+            self.assertEqual(status, 201)
+            targets.append(created["item"]["id"])
+        for target_id in targets:
+            status, _ = self.request("POST", "/api/v1/relationships", {
+                "source_id": root_id,
+                "target_id": target_id,
+                "relation_type": "related_to",
+            })
+            self.assertEqual(status, 201)
+
+        status, first = self.request("GET", f"/api/v1/relationships?entity_id={root_id}&limit=2")
+        self.assertEqual(status, 200)
+        self.assertEqual(first["limit"], 2)
+        self.assertEqual(first["offset"], 0)
+        self.assertEqual(len(first["items"]), 2)
+        status, second = self.request("GET", f"/api/v1/relationships?entity_id={root_id}&limit=2&offset=2")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(second["items"]), 1)
+        self.assertTrue(
+            {item["id"] for item in first["items"]}.isdisjoint(
+                {item["id"] for item in second["items"]}
+            )
+        )
+        status, error = self.request("GET", f"/api/v1/relationships?entity_id={root_id}&limit=201")
+        self.assertEqual(status, 422)
+
     def test_stats_endpoint(self) -> None:
         self.request("POST", "/api/v1/entities", {"name": "Example condition", "kind": "condition"})
         status, stats = self.request("GET", "/api/v1/stats")
@@ -100,6 +138,7 @@ class ApiTests(unittest.TestCase):
         })
         response = connection.getresponse()
         self.assertEqual(response.status, 413)
+        self.assertEqual(response.getheader("Connection"), "close")
         response.read()
         connection.close()
 
@@ -109,6 +148,7 @@ class ApiTests(unittest.TestCase):
         })
         response = connection.getresponse()
         self.assertEqual(response.status, 415)
+        self.assertEqual(response.getheader("Connection"), "close")
         response.read()
         connection.close()
 

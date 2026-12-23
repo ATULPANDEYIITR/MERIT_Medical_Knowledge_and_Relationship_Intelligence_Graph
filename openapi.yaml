@@ -187,17 +187,26 @@ paths:
         - name: type
           in: query
           schema: { $ref: "#/components/schemas/RelationshipType" }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
       responses:
         "200":
-          description: Matching relationships.
+          description: A bounded page of matching relationships.
           content:
             application/json:
               schema:
                 type: object
+                required: [items, limit, offset]
                 properties:
                   items:
                     type: array
                     items: { $ref: "#/components/schemas/Relationship" }
+                  limit: { type: integer }
+                  offset: { type: integer }
         "401":
           $ref: "#/components/responses/Unauthorized"
         "422":
@@ -265,7 +274,7 @@ paths:
           schema: { type: integer, minimum: 1, maximum: 5, default: 1 }
       responses:
         "200":
-          description: Connected graph within the requested depth.
+          description: Connected graph within depth 1-5, limited to 200 concepts and 1,000 relationships per response.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Graph" }
@@ -377,9 +386,11 @@ components:
         depth: { type: integer, minimum: 1, maximum: 5 }
         entities:
           type: array
+          maxItems: 200
           items: { $ref: "#/components/schemas/Entity" }
         relationships:
           type: array
+          maxItems: 1000
           items: { $ref: "#/components/schemas/Relationship" }
     GraphExport:
       type: object

@@ -14,6 +14,18 @@ from .store import ConflictError, GraphStore, NotFoundError, ValidationError
 
 DEFAULT_MAX_BODY_BYTES = 1_048_576
 MAX_QUERY_FIELDS = 50
+REQUEST_TIMEOUT_SECONDS = 30
+
+
+class MERITHTTPServer(ThreadingHTTPServer):
+    """Threaded HTTP server with a finite client request timeout."""
+
+    daemon_threads = True
+
+    def get_request(self):
+        request, client_address = super().get_request()
+        request.settimeout(REQUEST_TIMEOUT_SECONDS)
+        return request, client_address
 
 
 def _positive_int(value: str | None, field: str, default: int) -> int:
@@ -59,6 +71,8 @@ def make_handler(store: GraphStore, *, api_key: str | None = None,
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Security-Policy", "default-src 'none'")
+            if self.close_connection:
+                self.send_header("Connection", "close")
             if status == 401:
                 self.send_header("WWW-Authenticate", 'Bearer realm="MERIT"')
             self.end_headers()
@@ -67,6 +81,7 @@ def make_handler(store: GraphStore, *, api_key: str | None = None,
         def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
             # BaseHTTPRequestHandler otherwise emits an HTML 501 response for unknown methods.
             status = 405 if code == 501 else code
+            self.close_connection = True
             error = "Method not allowed." if status == 405 else "Invalid HTTP request."
             try:
                 self._send(status, {"error": error, "status": status})
@@ -76,21 +91,29 @@ def make_handler(store: GraphStore, *, api_key: str | None = None,
         def _body(self) -> dict[str, Any]:
             content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
             if content_type != "application/json":
+                self.close_connection = True
                 self._send(415, {"error": "Content-Type must be application/json.", "status": 415})
                 raise _ResponseSent
             raw_length = self.headers.get("Content-Length")
             if raw_length is None:
+                self.close_connection = True
                 raise ValidationError("Content-Length header is required.")
             try:
                 length = int(raw_length)
             except ValueError as exc:
+                self.close_connection = True
                 raise ValidationError("Content-Length must be an integer.") from exc
             if length < 0:
+                self.close_connection = True
                 raise ValidationError("Content-Length must be non-negative.")
             if length > max_body_bytes:
+                self.close_connection = True
                 self._send(413, {"error": "Request body is too large.", "status": 413})
                 raise _ResponseSent
             raw = self.rfile.read(length)
+            if len(raw) != length:
+                self.close_connection = True
+                raise ValidationError("Request body length does not match Content-Length.")
             try:
                 value = json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -112,6 +135,7 @@ def make_handler(store: GraphStore, *, api_key: str | None = None,
             parsed = urlsplit(self.path)
             path = parsed.path.rstrip("/") or "/"
             if not self._authorized(path):
+                self.close_connection = True
                 self._send(401, {"error": "Authentication required.", "status": 401})
                 return
             try:
@@ -163,9 +187,15 @@ def make_handler(store: GraphStore, *, api_key: str | None = None,
                             return
                 if path == "/api/v1/relationships":
                     if method == "GET":
-                        items = store.list_relationships(entity_id=query.get("entity_id", [None])[0],
-                                                         relation_type=query.get("type", [None])[0])
-                        self._send(200, {"items": items})
+                        limit = _positive_int(query.get("limit", [None])[0], "limit", 100)
+                        offset = _positive_int(query.get("offset", [None])[0], "offset", 0)
+                        items = store.list_relationships(
+                            entity_id=query.get("entity_id", [None])[0],
+                            relation_type=query.get("type", [None])[0],
+                            limit=limit,
+                            offset=offset,
+                        )
+                        self._send(200, {"items": items, "limit": limit, "offset": offset})
                         return
                     if method == "POST":
                         self._send(201, {"item": store.create_relationship(self._body())})
@@ -186,6 +216,7 @@ def make_handler(store: GraphStore, *, api_key: str | None = None,
                 if path == "/api/v1/export" and method == "GET":
                     self._send(200, store.export_data())
                     return
+                self.close_connection = True
                 self._send(404, {"error": "Route not found.", "status": 404})
             except _ResponseSent:
                 return
@@ -235,9 +266,7 @@ def create_server(host: str, port: int, store: GraphStore, *, api_key: str | Non
         raise ValueError("Maximum request body size must be between 1 byte and 10 MiB.")
     if not _is_loopback_host(host) and not api_key:
         raise ValueError("MERIT_API_KEY is required when MERIT_HOST is not a loopback address.")
-    server = ThreadingHTTPServer((host, port), make_handler(store, api_key=api_key, max_body_bytes=max_body_bytes))
-    server.daemon_threads = True
-    return server
+    return MERITHTTPServer((host, port), make_handler(store, api_key=api_key, max_body_bytes=max_body_bytes))
 
 
 def serve() -> None:

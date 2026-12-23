@@ -21,6 +21,7 @@ RELATIONSHIP_TYPES = frozenset({
     "recommends", "related_to",
 })
 MAX_GRAPH_NODES = 200
+MAX_GRAPH_RELATIONSHIPS = 1000
 SCHEMA_VERSION = 1
 
 
@@ -367,7 +368,16 @@ class GraphStore:
                 raise NotFoundError("Source or target entity not found.") from exc
             raise ConflictError("This relationship already exists or violates a graph constraint.") from exc
 
-    def list_relationships(self, *, entity_id: str | None = None, relation_type: str | None = None) -> list[dict[str, Any]]:
+    def list_relationships(
+        self,
+        *,
+        entity_id: str | None = None,
+        relation_type: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        if not 1 <= limit <= 200 or offset < 0:
+            raise ValidationError("'limit' must be 1-200 and 'offset' must be non-negative.")
         clauses: list[str] = []
         parameters: list[Any] = []
         if entity_id:
@@ -382,7 +392,10 @@ class GraphStore:
             parameters.append(cleaned)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         with self._connection() as connection:
-            rows = connection.execute(f"SELECT * FROM relationships {where} ORDER BY created_at,id", parameters).fetchall()
+            rows = connection.execute(
+                f"SELECT * FROM relationships {where} ORDER BY created_at,id LIMIT ? OFFSET ?",
+                (*parameters, limit, offset),
+            ).fetchall()
         return [self._relationship(row) for row in rows]
 
     def delete_relationship(self, relationship_id: str) -> None:
@@ -392,12 +405,23 @@ class GraphStore:
             if cursor.rowcount == 0:
                 raise NotFoundError("Relationship not found.")
 
-    def graph(self, entity_id: str, *, depth: int = 1, max_nodes: int = MAX_GRAPH_NODES) -> dict[str, Any]:
+    def graph(
+        self,
+        entity_id: str,
+        *,
+        depth: int = 1,
+        max_nodes: int = MAX_GRAPH_NODES,
+        max_relationships: int = MAX_GRAPH_RELATIONSHIPS,
+    ) -> dict[str, Any]:
         root_id = _identifier(entity_id, "entity_id")
         if not 1 <= depth <= 5:
             raise ValidationError("'depth' must be between 1 and 5.")
         if not 1 <= max_nodes <= MAX_GRAPH_NODES:
             raise ValidationError(f"'max_nodes' must be between 1 and {MAX_GRAPH_NODES}.")
+        if not 1 <= max_relationships <= MAX_GRAPH_RELATIONSHIPS:
+            raise ValidationError(
+                f"'max_relationships' must be between 1 and {MAX_GRAPH_RELATIONSHIPS}."
+            )
         visited = {root_id}
         frontier = {root_id}
         edges: dict[str, dict[str, Any]] = {}
@@ -412,12 +436,21 @@ class GraphStore:
                 ordered_frontier = sorted(frontier)
                 placeholders = ",".join("?" for _ in ordered_frontier)
                 rows = connection.execute(
-                    f"SELECT * FROM relationships WHERE source_id IN ({placeholders}) OR target_id IN ({placeholders})",
-                    (*ordered_frontier, *ordered_frontier),
+                    f"SELECT * FROM relationships WHERE source_id IN ({placeholders}) OR target_id IN ({placeholders}) "
+                    "ORDER BY id LIMIT ?",
+                    (*ordered_frontier, *ordered_frontier, max_relationships + 1),
                 ).fetchall()
+                if len(rows) > max_relationships:
+                    raise ValidationError(
+                        f"Graph traversal is limited to {max_relationships} relationships."
+                    )
                 next_frontier: set[str] = set()
                 for row in rows:
                     edge = self._relationship(row)
+                    if edge["id"] not in edges and len(edges) >= max_relationships:
+                        raise ValidationError(
+                            f"Graph traversal is limited to {max_relationships} relationships."
+                        )
                     edges[edge["id"]] = edge
                     if edge["source_id"] in frontier and edge["target_id"] not in visited:
                         neighbor = edge["target_id"]
