@@ -12,6 +12,7 @@ Thumbs.db
 # Environment files
 .env
 .env.*
+!.env.example
 
 # Python
 .venv/
@@ -26,6 +27,12 @@ htmlcov/
 *.egg-info/
 dist/
 build/
+
+# Application data
+/data/
+*.db
+*.sqlite
+*.sqlite3
 
 # Jupyter
 .ipynb_checkpoints/

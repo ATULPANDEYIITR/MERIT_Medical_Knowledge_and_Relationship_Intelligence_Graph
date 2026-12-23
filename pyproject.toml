@@ -1,0 +1,13 @@
+[project]
+name = "merit-medical-knowledge-relationship-intelligence-graph"
+version = "1.0.0"
+description = "Local-first API for a medical knowledge and relationship graph"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
