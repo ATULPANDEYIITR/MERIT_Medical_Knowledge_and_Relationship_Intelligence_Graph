@@ -2,6 +2,23 @@
 
 All notable changes to MERIT are recorded here.
 
+## [1.3.0] - 2026-12-27
+
+### Added
+
+- Read-only graph insights for connected components, component sizes, isolated concepts, degree rankings, and relationship-type distribution.
+- Evidence-intake coverage metrics, review-status and source-type summaries, publication-year counts, and a bounded review queue.
+- Deterministic shortest-path discovery with both-direction, outgoing-only, and incoming-only traversal.
+- Depth and dataset-size safeguards for graph analytics, plus unit and HTTP API regression tests.
+- OpenAPI definitions and operator documentation for the new intelligence endpoints.
+
+### Interpretation and safety
+
+- Graph topology and evidence intake summaries are not clinical quality or safety scores.
+- Relationship path traversal does not establish causality or clinical relevance.
+- No schema migration or new runtime dependency is required.
+
+
 ## [1.2.0] - 2026-12-23
 
 ### Added

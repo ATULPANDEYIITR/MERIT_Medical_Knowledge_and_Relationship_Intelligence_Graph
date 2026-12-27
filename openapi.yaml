@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: MERIT Medical Knowledge Graph API
-  version: 1.2.0
+  version: 1.3.0
   description: >-
     Local-first API for organizing medical concepts and their documented
     relationships. This API is not a diagnostic or treatment system.
@@ -16,6 +16,7 @@ tags:
   - name: Entities
   - name: Relationships
   - name: Graph
+  - name: Insights
   - name: Evidence
   - name: Export
 paths:
@@ -426,6 +427,65 @@ paths:
               schema: { $ref: "#/components/schemas/GraphExport" }
         "401":
           $ref: "#/components/responses/Unauthorized"
+  /api/v1/insights:
+    get:
+      tags: [Insights]
+      summary: Summarize graph structure and evidence intake coverage
+      description: Structural and research-intake summaries, not clinical quality or safety scores.
+      responses:
+        "200":
+          description: Graph and evidence-intake summary.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/v1/paths:
+    get:
+      tags: [Insights]
+      summary: Find a shortest relationship path between two concepts
+      description: Bounded breadth-first traversal; both explores in either direction, outgoing follows source-to-target, and incoming walks target-to-source.
+      parameters:
+        - name: source_id
+          in: query
+          required: true
+          schema: { type: string, format: uuid }
+        - name: target_id
+          in: query
+          required: true
+          schema: { type: string, format: uuid }
+        - name: max_depth
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 8, default: 5 }
+        - name: direction
+          in: query
+          schema: { type: string, enum: [both, outgoing, incoming], default: both }
+      responses:
+        "200":
+          description: Shortest path result, or path_found false when no path is within the depth bound.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [source_id, target_id, direction, max_depth, path_found, entities, relationships]
+                properties:
+                  source_id: { type: string, format: uuid }
+                  target_id: { type: string, format: uuid }
+                  direction: { type: string, enum: [both, outgoing, incoming] }
+                  max_depth: { type: integer }
+                  path_found: { type: boolean }
+                  distance:
+                    oneOf:
+                      - { type: integer }
+                      - { type: "null" }
+                  entities: { type: array, items: { type: object } }
+                  relationships: { type: array, items: { type: object } }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
 components:
   securitySchemes:
     bearerAuth:
