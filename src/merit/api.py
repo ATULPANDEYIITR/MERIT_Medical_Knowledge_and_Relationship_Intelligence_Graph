@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__
+from .insights import build_insights, find_shortest_path
 from .store import ConflictError, GraphStore, NotFoundError, ValidationError
 
 DEFAULT_MAX_BODY_BYTES = 1_048_576
@@ -54,7 +55,7 @@ def make_handler(store: GraphStore, *, api_key: str | None = None,
                  max_body_bytes: int = DEFAULT_MAX_BODY_BYTES):
     """Create an isolated request handler bound to a store and optional API key."""
     class MERITRequestHandler(BaseHTTPRequestHandler):
-        server_version = "MERIT/1.2"
+        server_version = "MERIT/1.3"
         sys_version = ""
 
         def log_message(self, format: str, *args: Any) -> None:
@@ -242,6 +243,21 @@ def make_handler(store: GraphStore, *, api_key: str | None = None,
                         raise ValidationError("'entity_id' query parameter is required.")
                     depth = _positive_int(query.get("depth", [None])[0], "depth", 1)
                     self._send(200, store.graph(entity_id, depth=depth))
+                    return
+                if path == "/api/v1/insights" and method == "GET":
+                    self._send(200, build_insights(store.export_data()))
+                    return
+                if path == "/api/v1/paths" and method == "GET":
+                    source_id = query.get("source_id", [None])[0]
+                    target_id = query.get("target_id", [None])[0]
+                    if not source_id or not target_id:
+                        raise ValidationError("'source_id' and 'target_id' query parameters are required.")
+                    max_depth = _positive_int(query.get("max_depth", [None])[0], "max_depth", 5)
+                    direction = query.get("direction", ["both"])[0]
+                    result = find_shortest_path(
+                        store.export_data(), source_id, target_id, max_depth=max_depth, direction=direction
+                    )
+                    self._send(200, result)
                     return
                 if path == "/api/v1/export" and method == "GET":
                     self._send(200, store.export_data())

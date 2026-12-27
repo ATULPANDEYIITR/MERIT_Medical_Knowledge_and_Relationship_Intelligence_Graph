@@ -2,7 +2,7 @@
 
 ## Current status
 
-MERIT 1.2.0 adds structured evidence records and an auditable research intake review workflow. The schema-v1-to-v2 migration, storage methods, API routes, OpenAPI contract, and regression tests are prepared for verification. The previous 1.1.0 release remains verified.
+MERIT 1.3.0 adds read-only graph topology insights, evidence-intake coverage summaries, and bounded shortest-path discovery without changing the database schema. The implementation, API routes, OpenAPI contract, and regression tests are prepared for CI verification.
 
 ## Baseline
 
@@ -42,8 +42,18 @@ MERIT 1.2.0 adds structured evidence records and an auditable research intake re
 - [x] Added tests for migration, source validation, duplicate DOI, review transitions, export, cascade behavior, and API workflows.
 - [x] Updated package version, README, CHANGELOG, and OpenAPI contract to 1.2.0.
 
+## Implemented in 1.3.0, verification pending
+
+- [x] Added connected-component, isolated-concept, degree-ranking, and relationship-type graph summaries.
+- [x] Added provenance coverage, review queue, review-status, source-type, and publication-year summaries.
+- [x] Added deterministic shortest-path discovery with both-direction, outgoing-only, and incoming-only traversal.
+- [x] Added depth, dataset-size, snapshot-shape, and identifier safeguards.
+- [x] Added unit and HTTP API tests, OpenAPI definitions, and documentation.
+- [x] Preserved schema version 2 and the standard-library-only runtime.
+
 ## Verification evidence
 
+- 1.3.0 CI verification is pending on the feature branch.
 - Prior verified CI: run 51230340525 on commit 0baedd43dd7bc1865c656533477847fff2421746; all Python 3.11/3.12/3.13 lint, compile, and 28-test jobs passed, and Docker image build passed.
 - 1.2.0 CI verification will be recorded after the new commit is pushed and its workflow completes.
 - No secret, patient record, clinical dataset, or licensed terminology data is added.

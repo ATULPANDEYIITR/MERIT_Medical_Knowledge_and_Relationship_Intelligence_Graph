@@ -2,7 +2,7 @@
 
 MERIT is a local-first, API-driven knowledge graph for organizing medical concepts and their documented relationships. It stores concepts such as conditions, symptoms, medications, procedures, diagnostic tests, genes, anatomy, guidelines, organisms, and pathways. Typed directed edges connect those concepts and may retain evidence-source metadata.
 
-MERIT 1.2.0 is a knowledge-management and research-support tool. It does **not** diagnose, triage, prescribe, assess patient-specific risk, or validate the clinical correctness of supplied information. Do not enter patient-identifiable information, medical records, credentials, or other sensitive personal data. Users are responsible for reviewing sources, licensing, accuracy, and currency before relying on graph content.
+MERIT 1.3.0 is a knowledge-management and research-support tool. It does **not** diagnose, triage, prescribe, assess patient-specific risk, or validate the clinical correctness of supplied information. Do not enter patient-identifiable information, medical records, credentials, or other sensitive personal data. Users are responsible for reviewing sources, licensing, accuracy, and currency before relying on graph content.
 
 ## Features
 
@@ -11,6 +11,8 @@ MERIT 1.2.0 is a knowledge-management and research-support tool. It does **not**
 - Directed relationship types for treatment association, symptom association, causation, diagnosis, contraindication, interaction, anatomy, testing, recommendations, and general links.
 - Search, filtering, and bounded pagination for concepts.
 - Breadth-first graph exploration with a maximum depth of five and a maximum of 200 returned concepts.
+- Graph-wide topology insights: connected components, isolated concepts, degree rankings, relationship-type distribution, and evidence-intake coverage.
+- Bounded shortest-path discovery with both-direction, outgoing-only, and incoming-only traversal.
 - Consistent JSON graph export with a schema version.
 - Structured, multi-source evidence records attached to individual relationships, with DOI and publication metadata.
 - Append-only research intake review history with explicit unreviewed, accepted-for-research, rejected, and needs-more-information states.
@@ -87,6 +89,8 @@ All request and response bodies use JSON. Create/update inputs must be JSON obje
 | `POST` | `/api/v1/evidence/{id}/reviews` | Append a research intake review decision. |
 | `GET` | `/api/v1/evidence/{id}/reviews` | Read the evidence record's review history. |
 | `GET` | `/api/v1/graph?entity_id={id}&depth=2` | Explore the connected graph, depth 1-5, maximum 200 concepts and 1,000 relationships per response. |
+| `GET` | `/api/v1/insights` | Summarize graph topology and evidence-intake coverage. |
+| `GET` | `/api/v1/paths?source_id={id}&target_id={id}&max_depth=5&direction=both` | Find a shortest relationship path, bounded to depth 1-8. |
 | `GET` | `/api/v1/export` | Export concepts, relationships, evidence records, and review history as JSON. |
 
 ### Create a concept
@@ -120,6 +124,14 @@ Attach one or more structured evidence records to a relationship. Each record ca
 New evidence records begin with review status `unreviewed`. A reviewer can append one of three research intake decisions: `accepted_for_research`, `rejected`, or `needs_more_information`. Every decision stores the previous status, new status, reviewer label, notes, and timestamp in an append-only review history. Review history is returned separately and included in the complete graph export. Evidence metadata is read-only through this API; a relationship deletion cascades to its evidence records and review history.
 
 **Important interpretation limits:** `accepted_for_research` means accepted into the project's research catalogue workflow only. It does not mean clinically validated, endorsed, safe, effective, or suitable for patient care. Evidence grades are user-supplied labels; MERIT does not calculate, verify, or adjudicate them. The reviewer value is a supplied attribution string, not a verified user identity. DOI and URL formats are checked, but external sources are not fetched or authenticated. Legacy `evidence_source` and `evidence_url` fields on relationships remain intact for compatibility and are not automatically converted into structured evidence records.
+
+## Graph insights and path discovery
+
+GET /api/v1/insights returns deterministic structural metrics, including connected-component sizes, isolated concepts, the ten highest-degree concepts, and relationship-type counts. Its evidence section reports relationships with structured evidence or legacy provenance, review-status counts, publication-year counts, and a bounded review queue. These fields are catalogue summaries, not clinical quality scores.
+
+GET /api/v1/paths requires source_id and target_id. Set max_depth from 1 to 8 (default 5) and direction to both, outgoing, or incoming. The both direction treats relationships as connected neighbors for path exploration but retains each stored edge orientation and adds traversal_direction as forward or reverse. Outgoing and incoming constrain traversal to the stored edge direction. No path within the depth bound returns path_found false and empty result arrays. Missing concept IDs return 404; invalid bounds and direction values return 422.
+
+These endpoints do not infer causality, treatment effectiveness, clinical validity, or patient-specific recommendations.
 
 ## Architecture
 
