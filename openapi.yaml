@@ -444,7 +444,7 @@ paths:
     get:
       tags: [Insights]
       summary: Find a shortest relationship path between two concepts
-      description: Bounded breadth-first traversal; both mode explores connected neighbors while retaining stored edge orientation.
+      description: Bounded breadth-first traversal; both explores in either direction, outgoing follows source-to-target, and incoming walks target-to-source.
       parameters:
         - name: source_id
           in: query
@@ -477,7 +477,7 @@ paths:
                   distance:
                     oneOf:
                       - { type: integer }
-                      - { type: type, enum: [null] }
+                      - { type: "null" }
                   entities: { type: array, items: { type: object } }
                   relationships: { type: array, items: { type: object } }
         "401":
