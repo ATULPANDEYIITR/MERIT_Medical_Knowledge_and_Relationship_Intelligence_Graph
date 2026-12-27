@@ -129,7 +129,7 @@ New evidence records begin with review status `unreviewed`. A reviewer can appen
 
 GET /api/v1/insights returns deterministic structural metrics, including connected-component sizes, isolated concepts, the ten highest-degree concepts, and relationship-type counts. Its evidence section reports relationships with structured evidence or legacy provenance, review-status counts, publication-year counts, and a bounded review queue. These fields are catalogue summaries, not clinical quality scores.
 
-GET /api/v1/paths requires source_id and target_id. Set max_depth from 1 to 8 (default 5) and direction to both, outgoing, or incoming. The both direction treats relationships as connected neighbors for path exploration but retains each stored edge orientation and adds traversal_direction as forward or reverse. Outgoing and incoming constrain traversal to the stored edge direction. No path within the depth bound returns path_found false and empty result arrays. Missing concept IDs return 404; invalid bounds and direction values return 422.
+GET /api/v1/paths requires source_id and target_id. Set max_depth from 1 to 8 (default 5) and direction to both, outgoing, or incoming. The both direction treats relationships as connected neighbors for path exploration but retains each stored edge orientation and adds traversal_direction as forward or reverse. Outgoing follows stored source-to-target edges; incoming walks each edge in reverse from its target to its source. No path within the depth bound returns path_found false and empty result arrays. Missing concept IDs return 404; invalid bounds and direction values return 422.
 
 These endpoints do not infer causality, treatment effectiveness, clinical validity, or patient-specific recommendations.
 
